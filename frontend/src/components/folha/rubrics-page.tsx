@@ -79,7 +79,7 @@ function Rubrics() {
 
   return (
     <>
-      <PageHeader title="Rubricas" breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Rubricas" }]}
+      <PageHeader title="Rubricas" breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Rubricas" }]}
         description="Proventos e descontos da folha. Rubrica já usada em folha não é alterada: cria-se nova VERSÃO com vigência, e cada contracheque guarda a versão usada."
         actions={can("folha.rubricas", "incluir") && <Button onClick={() => setDialog({ mode: "new" })}><Plus /> Nova rubrica</Button>} />
       <Card>

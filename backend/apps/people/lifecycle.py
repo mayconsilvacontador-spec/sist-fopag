@@ -298,7 +298,9 @@ def folder_extras(person, keys: set) -> dict:
 
         slips = (ActivePayslip.objects.filter(person=person).select_related("run", "run__organ")
                  .order_by("-run__year", "-run__month")[:36])
-        out["contracheques"] = [{"id": str(x.pk), "folha": str(x.run_id), "competencia": f"{x.run.month:02d}/{x.run.year}",
+        out["contracheques"] = [{"id": str(x.pk), "folha": str(x.run_id),
+                                 "competencia": f"{x.run.month:02d}/{x.run.year}"
+                                 + ("" if x.run.kind == "MENSAL" else f" ({x.run.get_kind_display()})"),
                                  "orgao": x.run.organ.name, "matricula": x.registration, "situacao": x.run.get_status_display(),
                                  "proventos": str(x.gross), "descontos": str(x.discounts), "liquido": str(x.net)}
                                 for x in slips]

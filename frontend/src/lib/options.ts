@@ -54,6 +54,7 @@ export const DOC_TYPE = o([
   ["NOMEACAO", "Ato de nomeação"], ["POSSE", "Termo de posse / exercício"], ["EXAME_ADM", "Exame admissional"],
   ["DECL_BENS", "Declaração de bens"], ["DECL_ACUMUL", "Declaração de acumulação de cargos"],
   ["FICHA_FUNC", "Ficha funcional"], ["CONTRACHEQUE", "Contracheque"], ["CTC", "Certidão de Tempo de Contribuição"],
+  ["PROCESSO", "Processo administrativo (cópia integral)"],
   ["ATO", "Ato / portaria / decreto"], ["OUTROS", "Outros"],
 ]);
 
@@ -62,12 +63,13 @@ export const DOC_FOLDERS: { key: string; label: string; types: string[] }[] = [
   { key: "PESSOAIS", label: "Documentos pessoais",
     types: ["IDENTIDADE", "CPF", "CERT_NASC", "CERT_CASAMENTO", "CERT_OBITO", "RESIDENCIA", "TITULO", "RESERVISTA", "PIS", "ESCOLARIDADE", "LAUDO"] },
   { key: "FUNCIONAIS", label: "Documentos funcionais",
-    types: ["NOMEACAO", "POSSE", "EXAME_ADM", "DECL_BENS", "DECL_ACUMUL", "FICHA_FUNC", "CONTRACHEQUE", "CTC", "ATO"] },
+    types: ["NOMEACAO", "POSSE", "EXAME_ADM", "DECL_BENS", "DECL_ACUMUL", "FICHA_FUNC", "CONTRACHEQUE", "CTC", "ATO", "PROCESSO"] },
   { key: "OUTROS", label: "Outros", types: ["OUTROS"] },
 ];
 
 export const LINK_TYPE = o([
   [1, "Servidor efetivo"], [2, "Efetivo ocupante de cargo em comissão"], [3, "Estável (art. 19 ADCT)"], [4, "Outros"],
+  [5, "Comissionado (só cargo em comissão)"], [6, "Estagiário"],
 ]);
 
 export const REGIME = o([["ESTATUTARIO", "Estatutário (RPPS)"], ["CELETISTA", "Celetista (RGPS)"]]);
@@ -102,7 +104,7 @@ export const EVENT_TYPE = o([
   ["ENQUADRAMENTO", "Enquadramento / transformação de cargo"], ["LOTACAO", "Mudança de lotação"], ["LICENCA", "Licença"],
   ["AFASTAMENTO", "Afastamento"], ["FALTAS", "Faltas não abonadas"], ["SUSPENSAO", "Suspensão"],
   ["DISPONIBILIDADE", "Disponibilidade"], ["CESSAO", "Cessão / requisição"], ["RETORNO", "Retorno ao exercício"],
-  ["ABONO", "Concessão de abono de permanência"], ["GRATIFICACAO", "Gratificação / vantagem"], ["OUTROS", "Outros"],
+  ["ABONO", "Concessão de abono de permanência"], ["GRATIFICACAO", "Gratificação / vantagem"], ["FERIAS", "Férias (gozo)"], ["OUTROS", "Outros"],
 ]);
 
 export const PRIORITY = o([

@@ -13,7 +13,12 @@ router.register("folha/isencoes-ir", views.IrExemptionViewSet, basename="payroll
 router.register("folha/folhas", views.PayrollRunViewSet, basename="payroll-run")
 router.register("folha/contracheques", views.PayslipViewSet, basename="payroll-payslip")
 router.register("folha/retroativos", views.RetroactiveViewSet, basename="payroll-retroactive")
+router.register("folha/reajustes", views.ReadjustmentViewSet, basename="payroll-readjustment")
+router.register("folha/abono-aniversario", views.BirthdayBonusViewSet, basename="payroll-birthday-bonus")
+router.register("folha/diferencas-beneficio", views.DifferenceViewSet, basename="payroll-difference")
 
 urlpatterns = router.urls + [
     path("folha/informe-rendimentos/", views.IncomeReportView.as_view(), name="payroll-income-report"),
+    path("folha/relatorio-folha/", views.PayrollReportView.as_view(), name="payroll-processed-report"),
+    path("folha/simulacao/", views.ImpactSimulationView.as_view(), name="payroll-impact-simulation"),
 ]

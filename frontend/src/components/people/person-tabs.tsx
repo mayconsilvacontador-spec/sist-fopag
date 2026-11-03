@@ -285,7 +285,7 @@ export function DocumentsTab({ personId, canEdit }: { personId: string; canEdit:
           <FormField label="Descrição" htmlFor="doc-desc">
             <Input id="doc-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
           </FormField>
-          <FormField label="Arquivo (PDF, JPG ou PNG até 10 MB)" htmlFor="doc-file">
+          <FormField label="Arquivo (PDF, JPG ou PNG até 100 MB)" htmlFor="doc-file">
             <Input id="doc-file" ref={fileRef} type="file" accept=".pdf,.jpg,.jpeg,.png" className="py-1" />
           </FormField>
           <div className="flex items-end">

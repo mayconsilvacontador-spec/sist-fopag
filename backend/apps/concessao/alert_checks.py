@@ -65,11 +65,11 @@ def concessoes_pendentes(institution):
                  else f"Processo sobrestado (pausado){f' até {c.suspended_until:%d/%m/%Y}' if c.suspended_until else ''}: {who}"),
                 c.suspension_reason, module="concessao.processos",
                 **{**base, "key": f"{c.pk}:SOBRESTADO:{'late' if late else 'ok'}"}))
-        elif c.stage == "IMPLANTADO" and not c.tce_sent_date:
+        elif c.stage in ("IMPLANTADO", "REGISTRADO") and not c.tce_sent_date and c.analysis.get("finalidade") != "FOLHA":
             specs.append(AlertSpec(Severity.INFORMATIVO, f"Enviar ao TCE-RJ para registro: {who}",
                                    "Deliberação TCE-RJ 260 — envie os dados (FATIMA / SalContr.txt).",
                                    module="concessao.tce", **base))
-        elif c.stage == "IMPLANTADO" and c.tce_result == "ILEGAL":
+        elif c.stage in ("IMPLANTADO", "REGISTRADO") and c.tce_result == "ILEGAL":
             specs.append(AlertSpec(Severity.CRITICO, f"TCE-RJ julgou ILEGAL — anular a concessão: {who}",
                                    "Minuta de portaria de anulação disponível no processo.",
                                    module="concessao.presidencia", **base))

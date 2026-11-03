@@ -110,7 +110,7 @@ def open_concession(institution, *, process, kind, person, link=None, request_da
             raise BusinessRuleError("Escolha o benefício a revisar.")
         if benefit.status == BenefitStatus.CESSADO:
             raise BusinessRuleError("Benefício cessado não pode ser revisto.")
-        if Concession.objects.filter(revised_benefit=benefit).exclude(stage__in=[Stage.IMPLANTADO, Stage.INDEFERIDO, Stage.ANULADO]).exists():
+        if Concession.objects.filter(revised_benefit=benefit).exclude(stage__in=[Stage.IMPLANTADO, Stage.REGISTRADO, Stage.INDEFERIDO, Stage.ANULADO]).exists():
             raise BusinessRuleError("Já existe revisão em andamento para este benefício.")
         c = Concession.objects.create(institution=institution, process=process, kind=kind, person=benefit.beneficiary,
                                       revised_benefit=benefit, link=benefit.concession.link if benefit.concession_id else None,
@@ -513,8 +513,13 @@ def _instruction_step(c: Concession, user, what: str):
                                   stage_from=c.stage, stage_to=c.stage, user=user, text=what)
 
 
+REVISION_ORIGINS = {"REVISAO": "Revisão administrativa", "JUDICIAL": "Cumprimento de decisão judicial",
+                    "TCE": "Cumprimento de determinação do TCE"}
+
+
 @transaction.atomic
-def set_revision(c: Concession, *, amount, validity_date: date, reason: str, user=None) -> Concession:
+def set_revision(c: Concession, *, amount, validity_date: date, reason: str, user=None, origin: str = "REVISAO",
+                 deadline: date | None = None) -> Concession:
     """Instrução da revisão: novo valor proposto e data de efeito (decisão segue Jurídico → Presidência)."""
     _require(c, Stage.INSTRUCAO, Stage.ENQUADRADO, Stage.CALCULADO)
     if c.kind != "REVISAO":
@@ -531,7 +536,16 @@ def set_revision(c: Concession, *, amount, validity_date: date, reason: str, use
                           amount=_q(value), legal_basis=(c.legal_basis or "")[:100])
     c.total, c.validity_date, c.revision_reason = _q(value), validity_date, reason.strip()
     c.validity_class = ValidityClass.OUTRA
-    c.calculation = {"forma": "Revisão", "valor_anterior": str(c.revised_benefit.amount), "valor_novo": str(_q(value))}
+    if origin not in REVISION_ORIGINS:
+        raise BusinessRuleError("Origem da revisão inválida.")
+    if origin != "REVISAO" and deadline is None:
+        raise BusinessRuleError("Informe o prazo para cumprimento da decisão/determinação.")
+    c.calculation = {"forma": "Revisão", "valor_anterior": str(c.revised_benefit.amount), "valor_novo": str(_q(value)),
+                     "origem": origin, "origem_display": REVISION_ORIGINS[origin],
+                     "prazo_cumprimento": deadline.isoformat() if deadline else None}
+    if deadline and c.process_id and (c.process.due_date is None or deadline < c.process.due_date):
+        c.process.due_date = deadline  # o prazo da intimação manda no processo
+        c.process.save(update_fields=["due_date", "updated_at"])
     c.stage = Stage.CALCULADO
     c.save()
     _log(c, "instrução da revisão", valor=str(c.total))
@@ -559,9 +573,17 @@ def implant(c: Concession) -> list[Benefit]:
           f"{c.publication_date:%d/%m/%Y} ({c.publication_media})"
     created = []
     if c.kind == "REVISAO":
+        from apps.folha.diferencas import from_revision
+
+        old_amount = c.revised_benefit.amount
         b = event(c.revised_benefit, BenefitEventKind.REVISAO, c.validity_date,
                   f"Revisão — {act}. Motivo: {c.revision_reason}", act=act[:100], amount=c.total, process=c.process,
                   from_concession=True)
+        d = from_revision(c, old_amount)  # efeito retroativo: diferenças dos meses já pagos entram na próxima folha
+        if d is not None:
+            c.calculation = {**(c.calculation or {}), "diferencas": {"id": str(d.pk), "total": str(d.total),
+                                                                      "incluir_em": f"{d.pay_from:%m/%Y}"}}
+            c.save(update_fields=["calculation", "updated_at"])
         _move_done(c, act, 1)
         return [b]
     if c.kind == BenefitKind.APOSENTADORIA:

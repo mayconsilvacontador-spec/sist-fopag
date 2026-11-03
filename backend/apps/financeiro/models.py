@@ -17,17 +17,23 @@ from apps.core.models import InstitutionScopedModel
 
 
 class TreasuryAccount(InstitutionScopedModel):
-    """Conta bancária da instituição (uma ou mais por plano)."""
+    """Conta bancária da instituição (uma ou mais por plano). A conta da FOLHA DOS ATIVOS é do ÓRGÃO empregador e não
+    pertence a nenhum plano do RPPS (não recebe receitas nem paga benefícios)."""
 
-    plan = models.ForeignKey("institutions.BenefitPlan", on_delete=models.PROTECT, related_name="+", verbose_name="plano")
+    plan = models.ForeignKey("institutions.BenefitPlan", on_delete=models.PROTECT, related_name="+", verbose_name="plano",
+                             null=True, blank=True)
+    organ = models.ForeignKey("cadastros.Organ", on_delete=models.PROTECT, related_name="+", null=True, blank=True,
+                              verbose_name="órgão pagador (folha dos ativos)")
     bank = models.ForeignKey("cadastros.Bank", on_delete=models.PROTECT, related_name="+", verbose_name="banco")
     branch = models.CharField("agência", max_length=5)
     branch_digit = models.CharField("dígito da agência", max_length=1, blank=True)
     account = models.CharField("conta", max_length=12)
     account_digit = models.CharField("dígito da conta", max_length=2, blank=True)
     purpose = models.CharField("finalidade", max_length=12, default="PAGAMENTO",
-                               choices=[("PAGAMENTO", "Pagamento de benefícios"), ("ARRECADACAO", "Arrecadação"),
-                                        ("APLICACAO", "Aplicação financeira"), ("OUTROS", "Outros")])
+                               choices=[("PAGAMENTO", "Pagamento de benefícios"),
+                                        ("FOLHA_ATIVOS", "Pagamento da folha dos ativos (do órgão)"),
+                                        ("ARRECADACAO", "Arrecadação"), ("APLICACAO", "Aplicação financeira"),
+                                        ("OUTROS", "Outros")])
     description = models.CharField("descrição", max_length=120, blank=True)
     # CNAB 240 (dados do convênio com o banco)
     agreement = models.CharField("código do convênio (CNAB)", max_length=20, blank=True)
@@ -42,9 +48,14 @@ class TreasuryAccount(InstitutionScopedModel):
         db_table = "treasury_accounts"
         verbose_name = "conta bancária da instituição"
         ordering = ["plan__code", "bank__code"]
+        constraints = [models.CheckConstraint(
+            condition=(Q(purpose="FOLHA_ATIVOS", organ__isnull=False, plan__isnull=True)
+                       | (~Q(purpose="FOLHA_ATIVOS") & Q(plan__isnull=False, organ__isnull=True))),
+            name="ck_treasury_account_plan_or_organ")]
 
     def __str__(self):
-        return f"{self.bank.code} ag. {self.branch} c/c {self.account}-{self.account_digit} ({self.plan.code})"
+        owner = self.plan.code if self.plan_id else (self.organ.short_name or self.organ.name if self.organ_id else "")
+        return f"{self.bank.code} ag. {self.branch} c/c {self.account}-{self.account_digit} ({owner})"
 
 
 # ------------------------------------------------------------------ pagamentos
@@ -57,9 +68,15 @@ class BatchStatus(models.TextChoices):
 
 
 class PaymentBatch(InstitutionScopedModel):
+    """Lote de pagamento de UMA folha fechada: de benefícios (`payroll_run`, conta do mesmo plano) ou dos ativos
+    (`active_run`, conta do próprio órgão — sem plano)."""
+
     payroll_run = models.ForeignKey("folha.PayrollRun", on_delete=models.PROTECT, related_name="payment_batches",
-                                    verbose_name="folha")
-    plan = models.ForeignKey("institutions.BenefitPlan", on_delete=models.PROTECT, related_name="+", verbose_name="plano")
+                                    verbose_name="folha", null=True, blank=True)
+    active_run = models.ForeignKey("pessoal.ActiveRun", on_delete=models.PROTECT, related_name="payment_batches",
+                                   verbose_name="folha dos ativos", null=True, blank=True)
+    plan = models.ForeignKey("institutions.BenefitPlan", on_delete=models.PROTECT, related_name="+", verbose_name="plano",
+                             null=True, blank=True)
     account = models.ForeignKey(TreasuryAccount, on_delete=models.PROTECT, related_name="batches",
                                 verbose_name="conta pagadora")
     number = models.PositiveIntegerField("nº do lote")
@@ -76,10 +93,19 @@ class PaymentBatch(InstitutionScopedModel):
         db_table = "payment_batches"
         verbose_name = "lote de pagamento"
         ordering = ["-number"]
-        constraints = [models.UniqueConstraint(fields=["institution", "number"], name="uq_payment_batch_number")]
+        constraints = [
+            models.UniqueConstraint(fields=["institution", "number"], name="uq_payment_batch_number"),
+            models.CheckConstraint(condition=(Q(payroll_run__isnull=False, active_run__isnull=True, plan__isnull=False)
+                                              | Q(payroll_run__isnull=True, active_run__isnull=False)),
+                                   name="ck_payment_batch_one_run"),
+        ]
 
     def __str__(self):
         return f"Lote {self.number}"
+
+    @property
+    def run(self):
+        return self.active_run if self.active_run_id else self.payroll_run
 
 
 class ItemStatus(models.TextChoices):
@@ -92,7 +118,9 @@ class ItemStatus(models.TextChoices):
 class PaymentItem(InstitutionScopedModel):
     batch = models.ForeignKey(PaymentBatch, on_delete=models.PROTECT, related_name="items", verbose_name="lote")
     payroll_entry = models.ForeignKey("folha.PayrollEntry", on_delete=models.PROTECT, related_name="payment_items",
-                                      verbose_name="contracheque")
+                                      verbose_name="contracheque", null=True, blank=True)
+    active_payslip = models.ForeignKey("pessoal.ActivePayslip", on_delete=models.PROTECT, related_name="payment_items",
+                                       verbose_name="contracheque (ativos)", null=True, blank=True)
     beneficiary = models.ForeignKey("people.Person", on_delete=models.PROTECT, related_name="+",
                                     verbose_name="beneficiário")
     our_number = models.CharField("seu número (identificação no arquivo)", max_length=20)
@@ -106,7 +134,12 @@ class PaymentItem(InstitutionScopedModel):
         db_table = "payment_items"
         verbose_name = "item de pagamento"
         ordering = ["beneficiary__name"]
-        constraints = [models.UniqueConstraint(fields=["institution", "our_number"], name="uq_payment_our_number")]
+        constraints = [
+            models.UniqueConstraint(fields=["institution", "our_number"], name="uq_payment_our_number"),
+            models.CheckConstraint(condition=(Q(payroll_entry__isnull=False, active_payslip__isnull=True)
+                                              | Q(payroll_entry__isnull=True, active_payslip__isnull=False)),
+                                   name="ck_payment_item_one_slip"),
+        ]
 
 
 class BankFile(InstitutionScopedModel):

@@ -26,7 +26,7 @@ from apps.core.exceptions import BusinessRuleError
 
 from . import reader
 from .models import FileStatus, JobStatus, ReadingFile, ReadingJob
-from .services import MAX_FILES, MODULE, _date, _money, _norm, documents, run_checks
+from .services import MAX_FILES, MODULE, _date, _money, _norm, documents, run_checks, scope_fields
 
 OPEN = (JobStatus.LENDO, JobStatus.CONFERENCIA)
 
@@ -77,8 +77,8 @@ def add_files(job: ReadingJob, files) -> ReadingJob:
         data = f.read()
         if not data.startswith(b"%PDF"):
             raise BusinessRuleError(f"{f.name}: não é um PDF válido.")
-        if len(data) > reader.MAX_BYTES:
-            raise BusinessRuleError(f"{f.name}: acima de 30 MB, divida o arquivo.")
+        if len(data) > reader.max_bytes(job.engine):
+            raise BusinessRuleError(f"{f.name}: acima de {reader.max_bytes(job.engine) // (1024 * 1024)} MB, divida o arquivo.")
         rf = ReadingFile(institution=job.institution, job=job, file_name=(f.name or "documento.pdf")[:255],
                          file_size=len(data), sha256=hashlib.sha256(data).hexdigest(), order=order + i)
         rf.file.save(f"{rf.sha256[:16]}.pdf", ContentFile(data), save=False)
@@ -106,6 +106,7 @@ def _refresh(job: ReadingJob):
     if job.files.filter(status=FileStatus.PENDENTE).exists():
         job.status = JobStatus.LENDO
     else:
+        scope_fields(job)
         job.status, job.checks = JobStatus.CONFERENCIA, run_checks(job)
     job.save(update_fields=["status", "checks", "updated_at"])
 
@@ -170,10 +171,13 @@ def prefill(job: ReadingJob) -> dict:
     ultimo = (hoje.replace(day=1) - timedelta(days=1)).replace(day=1)
     ato_data = _date(_first(job, "ato.data"))
     pub = _date(_first(job, "publicacao.data"))
+    tce_result = _first(job, "tce.resultado") if _first(job, "tce.resultado") in ("LEGAL", "RESSALVA") else ""
     return {
         "pessoa": job.person.name if job.person_id else "", "vinculos": links, "folhas": grupos,
+        "usa_folha": job.institution.uses_benefit_payroll,
         "sugestao": {
             "tipo": "PENSAO" if any(d["tipo"] == "CERTIDAO_OBITO" for _, d in documents(job)) else "APOSENTADORIA",
+            "finalidade": job.purpose or ("TCE_FOLHA" if job.institution.uses_benefit_payroll else "TCE"),
             "vinculo": links[0]["id"] if links else "",
             "modalidade": _guess_modality(texto), "fundamentacao": _first(job, "ato.fundamentacao")
             or _first(job, "calculo.fundamentacao"),
@@ -185,6 +189,10 @@ def prefill(job: ReadingJob) -> dict:
             "integralidade": _yes(_first(job, "ato.integralidade")), "paridade": _yes(_first(job, "ato.paridade")),
             "folha": next((g["id"] for g in grupos if g["massa"] == massa), grupos[0]["id"] if grupos else ""),
             "pago_ate": ultimo.isoformat()[:7], "processo_original": _first(job, "processo.numero"),
+            # Tribunal de Contas (recibo de remessa e acórdão lidos do processo)
+            "tce": tce_result or ("ENVIADO" if _first(job, "tce.processo") or _first(job, "tce.data_envio") else ""),
+            "tce_processo": _first(job, "tce.processo"), "tce_envio": _first(job, "tce.data_envio")[:10],
+            "tce_julgamento": _first(job, "tce.data_julgamento")[:10] if tce_result else "",
         },
     }
 
@@ -218,13 +226,99 @@ def _req_date(data, key, what, required=True):
     return d
 
 
+def _payroll_choice(inst, data, start):
+    """Folha (massa) e 'pago pelo sistema anterior até' — obrigatórios quando o benefício entra na folha do SIST."""
+    from apps.institutions.models import PayrollGroup
+
+    group = PayrollGroup.objects.filter(institution=inst, pk=data.get("folha"), active=True).first()
+    if group is None:
+        raise BusinessRuleError("Escolha a folha (massa) do benefício.")
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(data.get("pago_ate") or "")[:7])
+    if not m:
+        raise BusinessRuleError("Informe até que mês o sistema anterior pagou o benefício.")
+    paid_until = date(int(m.group(1)), int(m.group(2)), 1)
+    if paid_until < start.replace(day=1):
+        raise BusinessRuleError("\"Pago até\" não pode ser antes do início do benefício.")
+    return group, paid_until
+
+
+def _create_benefit(c, group, paid_until, amount, process):
+    from apps.concessao.models import Benefit, BenefitEvent, BenefitEventKind
+
+    link = c.link
+    b = Benefit.objects.create(
+        institution=c.institution, kind="APOSENTADORIA", modality=c.modality, beneficiary=c.person, concession=c,
+        payroll_group=group, registration=(link.registration if link else "")[:30], legal_basis=c.legal_basis[:255],
+        start_date=c.validity_date, amount=amount, integralidade=c.integralidade, paridade=c.paridade,
+        paid_until=paid_until)
+    BenefitEvent.objects.create(institution=c.institution, benefit=b, kind=BenefitEventKind.IMPLANTACAO,
+                                date=c.validity_date, act=c.act_number[:100],
+                                justification=f"Implantação de aposentadoria concedida em processo anterior. "
+                                              f"Pago pelo sistema anterior até {paid_until:%m/%Y}.",
+                                new_values={"valor": str(amount), "folha": group.code}, process=process)
+    return b
+
+
+def tce_readiness(c) -> list[str]:
+    """O que falta para a Deliberação TCE-RJ 260 (Ficha FATIMA + SalContr.txt) sair completa."""
+    out = []
+    if not c.act_number or not c.act_date:
+        out.append("Número e data do ato de concessão.")
+    if not c.publication_date:
+        out.append("Data da publicação do ato.")
+    if not c.legal_basis:
+        out.append("Fundamentação legal.")
+    if not c.modality:
+        out.append("Modalidade da aposentadoria.")
+    if not c.parcels.exists():
+        out.append("Composição dos proventos (parcelas).")
+    if c.link_id is None:
+        out.append("Vínculo do servidor (órgão e matrícula).")
+    elif not c.link.organ.sigfis_code:
+        out.append(f"Código SIGFIS do órgão {c.link.organ.name} (Cadastros › Órgãos).")
+    if not c.person.contribution_salaries.exists():
+        out.append("Histórico de salários de contribuição (Gestão Previdenciária › Histórico contributivo) — o "
+                   "SalContr.txt precisa deles.")
+    return out
+
+
+@transaction.atomic
+def include_in_payroll(request, c, data: dict) -> dict:
+    """Concessão registrada só para a Deliberação 260 passa a ser paga pela folha do SIST (sem reimportar o processo)."""
+    from apps.concessao.models import Benefit, Concession, ConcessionStep, StepAction
+    from apps.concessao.workflow import confirm_password
+
+    c = Concession.objects.select_for_update(of=("self",)).select_related("person", "link", "process").get(pk=c.pk)
+    if c.stage != "REGISTRADO":
+        raise BusinessRuleError("Só a concessão registrada apenas para a Deliberação 260 pode ser incluída na folha.")
+    if not c.institution.uses_benefit_payroll:
+        raise BusinessRuleError("Esta instituição não usa a folha de benefícios do SIST (Administração › Instituição).")
+    confirm_password(request.user, data.get("password", ""))
+    if Benefit.objects.filter(beneficiary=c.person, kind=c.kind, status__in=["ATIVO", "SUSPENSO"]).exists():
+        raise BusinessRuleError(f"{c.person.name} já tem benefício ativo na folha.")
+    amount = _dec(data.get("valor") or c.total, "o valor atual do benefício")
+    if amount <= 0:
+        raise BusinessRuleError("Informe o valor atual do benefício.")
+    group, paid_until = _payroll_choice(c.institution, data, c.validity_date)
+    b = _create_benefit(c, group, paid_until, amount, c.process)
+    prev, c.stage, c.implanted_at = c.stage, "IMPLANTADO", timezone.now()
+    c.save(update_fields=["stage", "implanted_at", "updated_at"])
+    ConcessionStep.objects.create(
+        institution=c.institution, concession=c, action=StepAction.IMPLANTACAO, role="IMPLANTACAO", stage_from=prev,
+        stage_to="IMPLANTADO", user=request.user, signed=True,
+        text=f"Benefício incluído na folha {group.code} (antes registrado só para a Deliberação 260). "
+             f"Pago pelo sistema anterior até {paid_until:%m/%Y}.",
+        data={"valor": str(amount), "pago_ate": paid_until.isoformat()})
+    log_event("UPDATE", module="concessao.implantacao", obj=c,
+              object_repr=f"Concessão incluída na folha — {c.person.name}",
+              extra={"folha": group.code, "valor": str(amount), "pago_ate": paid_until.isoformat()})
+    return {"beneficio": str(b.pk), "folha": group.code, "pago_ate": paid_until.strftime("%m/%Y")}
+
+
 @transaction.atomic
 def implant(request, job: ReadingJob, data: dict) -> dict:
-    from apps.concessao.models import (
-        Benefit, BenefitEvent, BenefitEventKind, Concession, ConcessionStep, Modality, Parcel, StepAction, TceResult,
-    )
+    from apps.concessao.models import Benefit, Concession, ConcessionStep, Modality, Parcel, StepAction, TceResult
     from apps.employment.models import EmploymentLink, EventType, FunctionalEvent
-    from apps.institutions.models import PayrollGroup
     from apps.protocolo import services as proto
     from apps.protocolo.models import MovementKind, ProcessStatus, ProcessType, Sector
 
@@ -252,22 +346,23 @@ def implant(request, job: ReadingJob, data: dict) -> dict:
     amount = _dec(data.get("valor"), "o valor atual do benefício")
     if amount <= 0:
         raise BusinessRuleError("Informe o valor atual do benefício (o do contracheque mais recente).")
-    group = PayrollGroup.objects.filter(institution=inst, pk=data.get("folha"), active=True).first()
-    if group is None:
-        raise BusinessRuleError("Escolha a folha (massa) do benefício.")
-    pago = str(data.get("pago_ate") or "")
-    m = re.fullmatch(r"(\d{4})-(\d{2})", pago[:7])
-    if not m:
-        raise BusinessRuleError("Informe até que mês o sistema anterior pagou o benefício.")
-    paid_until = date(int(m.group(1)), int(m.group(2)), 1)
-    if paid_until < start.replace(day=1):
-        raise BusinessRuleError("\"Pago até\" não pode ser antes do início do benefício.")
+    # FINALIDADE: só a Deliberação TCE-RJ 260 (benefício pago por outro sistema) ou Deliberação + folha do SIST
+    purpose = str(data.get("finalidade") or ("TCE_FOLHA" if inst.uses_benefit_payroll else "TCE"))
+    if purpose not in ("TCE", "TCE_FOLHA", "FOLHA"):
+        raise BusinessRuleError("Escolha a finalidade: só Deliberação 260, Deliberação 260 + folha ou só folha.")
+    if purpose in ("TCE_FOLHA", "FOLHA") and not inst.uses_benefit_payroll:
+        raise BusinessRuleError("Esta instituição não usa a folha de benefícios do SIST (Administração › Instituição): "
+                                "registre só para a Deliberação 260.")
+    group, paid_until = None, None
+    if purpose in ("TCE_FOLHA", "FOLHA"):
+        group, paid_until = _payroll_choice(inst, data, start)
     link = None
     if data.get("vinculo"):
         link = EmploymentLink.objects.filter(person=person, pk=data["vinculo"]).select_related("organ", "position").first()
         if link is None:
             raise BusinessRuleError("Vínculo inválido.")
-    if Benefit.objects.filter(beneficiary=person, kind="APOSENTADORIA", status__in=["ATIVO", "SUSPENSO"]).exists():
+    if group and Benefit.objects.filter(beneficiary=person, kind="APOSENTADORIA",
+                                                         status__in=["ATIVO", "SUSPENSO"]).exists():
         raise BusinessRuleError(f"{person.name} já tem aposentadoria ativa no sistema.")
     integral, parity = bool(data.get("integralidade")), bool(data.get("paridade"))
 
@@ -288,23 +383,26 @@ def implant(request, job: ReadingJob, data: dict) -> dict:
         external_number=original)
     process.status, process.closed_at, process.pending_receipt = ProcessStatus.CONCLUIDO, timezone.now(), False
     process.save(update_fields=["status", "closed_at", "pending_receipt"])
-    proto._move(process, MovementKind.CONCLUSAO, "Benefício já concedido; implantado no SIST a partir do processo "
-                f"digitalizado (ato {act_number}).", from_sector=sector)
+    proto._move(process, MovementKind.CONCLUSAO, "Benefício já concedido; " + (
+        f"implantado no SIST a partir do processo digitalizado (ato {act_number})." if group else
+        f"registrado no SIST só para a Deliberação TCE-RJ 260, sem folha (ato {act_number})."), from_sector=sector)
 
     # ---- concessão registrada como concluída
-    tce = str(data.get("tce") or "")
+    tce = str(data.get("tce") or "") if purpose != "FOLHA" else ""  # só folha: TCE não é acompanhado aqui
     c = Concession.objects.create(
-        institution=inst, process=process, kind="APOSENTADORIA", stage="IMPLANTADO", person=person, link=link,
+        institution=inst, process=process, kind="APOSENTADORIA", stage="IMPLANTADO" if group else "REGISTRADO",
+        person=person, link=link,
         modality=modality, legal_basis=legal_basis[:255], local_legal_basis=str(data.get("legislacao_local") or "")[:255],
         request_date=req_date, validity_date=start, validity_class=1 if pub_date and pub_date == start else None,
         integralidade=integral, paridade=parity, total=amount, act_nature="PORTARIA", act_number=act_number[:30],
         act_date=act_date, publication_date=pub_date, publication_media=str(data.get("publicacao_veiculo") or "")[:150],
-        implanted_at=timezone.now(),
+        implanted_at=timezone.now() if group else None,
         tce_sent_date=_req_date(data, "tce_envio", "a data de envio ao TCE", required=False) if tce else None,
         tce_reference=str(data.get("tce_processo") or "")[:60] if tce else "",
         tce_result=tce if tce in TceResult.values else "",
         tce_result_date=_req_date(data, "tce_julgamento", "a data do julgamento", required=False) if tce in TceResult.values else None,
-        analysis={"origem": "PROCESSO_DIGITALIZADO", "leitura": str(job.pk), "processo_original": original},
+        analysis={"origem": "PROCESSO_DIGITALIZADO", "leitura": str(job.pk), "processo_original": original,
+                  "finalidade": purpose},
         calculation={"forma": "Valor do benefício concedido em processo anterior (processo digitalizado)",
                      "valor_origem": str(data.get("valor_origem") or ""), "avisos": []},
     )
@@ -312,20 +410,16 @@ def implant(request, job: ReadingJob, data: dict) -> dict:
                           amount=amount, correlation="Vencimento" if integral else "Média", legal_basis=legal_basis[:100])
     ConcessionStep.objects.create(
         institution=inst, concession=c, action=StepAction.IMPLANTACAO, role="IMPLANTACAO", stage_from="",
-        stage_to="IMPLANTADO", user=user, signed=False,
-        text=f"Aposentadoria concedida em processo anterior (ato {act_number} de {act_date:%d/%m/%Y}). Implantada a "
-             f"partir do processo digitalizado, com os dados conferidos pela equipe na Leitura inteligente.",
-        data={"leitura": str(job.pk), "pago_ate": paid_until.isoformat(), "valor": str(amount)})
+        stage_to=c.stage, user=user, signed=False,
+        text=f"Aposentadoria concedida em processo anterior (ato {act_number} de {act_date:%d/%m/%Y}). " + (
+            "Implantada na folha a partir do processo digitalizado" if group else
+            "Registrada só para a Deliberação TCE-RJ 260 (benefício pago por outro sistema)") +
+        ", com os dados conferidos pela equipe na Leitura inteligente.",
+        data={"leitura": str(job.pk), "pago_ate": paid_until.isoformat() if paid_until else None, "valor": str(amount),
+              "finalidade": purpose})
 
     # ---- benefício na folha (sem retroativo do que o sistema anterior já pagou)
-    b = Benefit.objects.create(
-        institution=inst, kind="APOSENTADORIA", modality=modality, beneficiary=person, concession=c,
-        payroll_group=group, registration=(link.registration if link else "")[:30], legal_basis=legal_basis[:255],
-        start_date=start, amount=amount, integralidade=integral, paridade=parity, paid_until=paid_until)
-    BenefitEvent.objects.create(institution=inst, benefit=b, kind=BenefitEventKind.IMPLANTACAO, date=start, act=act_number[:100],
-                                justification=f"Implantação de aposentadoria concedida em processo anterior (digitalizado). "
-                                              f"Pago pelo sistema anterior até {paid_until:%m/%Y}.",
-                                new_values={"valor": str(amount), "folha": group.code}, process=process)
+    b = _create_benefit(c, group, paid_until, amount, process) if group else None
 
     # ---- vínculo encerrado como aposentado
     if link is not None and link.status == "ATIVO":
@@ -341,7 +435,8 @@ def implant(request, job: ReadingJob, data: dict) -> dict:
     job.save(update_fields=["concession", "updated_at"])
     log_event("CREATE", module="concessao.implantacao", obj=c,
               object_repr=f"Aposentadoria implantada a partir de processo digitalizado — {person.name}",
-              extra={"processo": process.code, "valor": str(amount), "folha": group.code, "pago_ate": paid_until.isoformat()})
+              extra={"processo": process.code, "valor": str(amount), "finalidade": purpose,
+                     "folha": group.code if group else None, "pago_ate": paid_until.isoformat() if paid_until else None})
 
     from apps.previdencia.models import Averbacao
     comprev = Averbacao.objects.filter(person=person, active=True, comprev=True).count()
@@ -350,11 +445,17 @@ def implant(request, job: ReadingJob, data: dict) -> dict:
         avisos.append("Sem vínculo: a Ficha FATIMA sai sem órgão/matrícula — inclua o vínculo na Pasta do Servidor.")
     elif not link.organ.sigfis_code:
         avisos.append("O órgão do vínculo está sem código SIGFIS: preencha em Cadastros › Órgãos antes de gerar o SalContr.txt.")
-    if not person.bank_accounts.filter(valid_to__isnull=True).exists():
+    if group and not person.bank_accounts.filter(valid_to__isnull=True).exists():
         avisos.append("Sem conta bancária: cadastre na Pasta do Servidor antes de pagar a folha.")
-    if not person.contribution_salaries.exists():
-        avisos.append("Sem histórico de salários de contribuição: o SalContr.txt (FATIMA) precisa deles.")
-    return {"concessao": str(c.pk), "processo": process.code, "beneficio": str(b.pk), "folha": group.code,
-            "pago_ate": paid_until.strftime("%m/%Y"), "comprev_averbacoes": comprev,
+    preenchido = []
+    if purpose != "FOLHA" and c.kind == "APOSENTADORIA":
+        # a Deliberação 260 já sai preenchida com o que foi lido: nos passos a equipe só confere
+        from apps.concessao.del260 import prefill_from_reading
+
+        preenchido = prefill_from_reading(c, request.user)
+    return {"concessao": str(c.pk), "processo": process.code, "beneficio": str(b.pk) if b else None,
+            "finalidade": purpose, "folha": group.code if group else None,
+            "pago_ate": paid_until.strftime("%m/%Y") if paid_until else None, "comprev_averbacoes": comprev,
+            "pendencias_tce": tce_readiness(c) if purpose != "FOLHA" else [],
             "tce": c.get_tce_result_display() if c.tce_result else ("enviado" if c.tce_sent_date else "a enviar"),
-            "avisos": avisos}
+            "avisos": avisos, "deliberacao260_preenchida": preenchido}

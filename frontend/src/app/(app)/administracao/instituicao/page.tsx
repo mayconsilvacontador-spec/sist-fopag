@@ -29,7 +29,7 @@ type Institution = {
   id: string; name: string; short_name: string; cnpj: string | null; cnpj_formatado: string;
   ente_name: string; ente_cnpj: string; address: string; district: string; city: string; uf: string;
   cep: string; phone: string; email: string; website: string; ibge_code: string; life_purchase_enabled: boolean;
-  kind: string; has_coat_of_arms?: boolean; has_background?: boolean; background_intensity?: number;
+  kind: string; has_coat_of_arms?: boolean; has_background?: boolean; background_intensity?: number; uses_benefit_payroll?: boolean; sigfis_code?: string;
 };
 
 const UFS = "AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split(" ");
@@ -115,6 +115,11 @@ function InstitutionScreen() {
                 <FormField label="CNPJ do ente" htmlFor="ente_cnpj" error={errors.ente_cnpj} className="sm:col-span-2">
                   <Input id="ente_cnpj" value={form.ente_cnpj} onChange={set("ente_cnpj", maskCNPJ)} disabled={!canEdit} placeholder="00.000.000/0000-00" />
                 </FormField>
+                <FormField label="Código SIGFIS (TCE-RJ)" htmlFor="sigfis_code" error={errors.sigfis_code} className="sm:col-span-2"
+                  hint="Unidade gestora que envia a Deliberação 260 (até 4 dígitos).">
+                  <Input id="sigfis_code" value={form.sigfis_code ?? ""} disabled={!canEdit} inputMode="numeric"
+                    onChange={(e) => setForm({ ...form, sigfis_code: e.target.value.replace(/\D/g, "").slice(0, 4) })} />
+                </FormField>
                 <FormField label="Código IBGE do ente" htmlFor="ibge_code" error={errors.ibge_code} className="sm:col-span-2" hint="7 dígitos — usado na base atuarial.">
                   <Input id="ibge_code" value={form.ibge_code} onChange={set("ibge_code", (v) => v.replace(/\D/g, "").slice(0, 7))} disabled={!canEdit} inputMode="numeric" />
                 </FormField>
@@ -142,6 +147,13 @@ function InstitutionScreen() {
                 <FormField label="Site" htmlFor="website" error={errors.website} className="sm:col-span-3">
                   <Input id="website" value={form.website} onChange={set("website")} disabled={!canEdit} placeholder="https://" />
                 </FormField>
+                <label className="flex items-start gap-2 rounded-md border bg-muted/30 p-3 text-sm sm:col-span-6">
+                  <input type="checkbox" className="mt-1" checked={form.uses_benefit_payroll ?? true} disabled={!canEdit}
+                    onChange={(e) => setForm({ ...form, uses_benefit_payroll: e.target.checked })} />
+                  <span><b>Usa a folha de benefícios do SIST</b> (aposentados e pensionistas pagos por este sistema).
+                    <span className="block text-xs text-muted-foreground">Desmarque se o RPPS usa o SIST só para a Deliberação TCE-RJ 260: os processos já
+                      concedidos são registrados para gerar a Ficha FATIMA e o SalContr.txt, sem entrar na folha.</span></span>
+                </label>
               </CardContent>
               {canEdit && (
                 <div className="flex justify-end border-t bg-muted/40 px-4 py-2.5">

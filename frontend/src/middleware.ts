@@ -9,7 +9,6 @@ const PUBLIC_PATHS = ["/login", "/api/auth/login", "/segurado/login"];
 export function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
   if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) return NextResponse.next();
-  if (pathname.startsWith("/api/")) return NextResponse.next(); // o BFF responde 401 por conta própria
 
   const hasSession = Boolean(req.cookies.get("sist_refresh")?.value);
   if (!hasSession) {
@@ -22,5 +21,6 @@ export function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
+  // /api fica fora: o BFF responde 401 por conta própria, e o middleware limitaria o corpo dos envios a 10 MB
+  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)"],
 };

@@ -189,13 +189,15 @@ class DocumentType(models.TextChoices):
     DECLARACAO_ACUMULACAO = "DECL_ACUMUL", "Declaração de acumulação de cargos"
     FICHA_FUNCIONAL = "FICHA_FUNC", "Ficha / histórico funcional"
     CONTRACHEQUE = "CONTRACHEQUE", "Contracheque / ficha financeira"
+    PROCESSO = "PROCESSO", "Processo administrativo (cópia integral)"
     OUTROS = "OUTROS", "Outros"
 
 
 # Pasta de documentos da ficha do servidor
 PERSONAL_DOCS = {"IDENTIDADE", "CPF", "CERT_NASC", "CERT_CASAMENTO", "CERT_OBITO", "RESIDENCIA", "TITULO", "RESERVISTA",
                  "PIS", "ESCOLARIDADE", "LAUDO"}
-FUNCTIONAL_DOCS = {"NOMEACAO", "POSSE", "EXAME_ADM", "DECL_BENS", "DECL_ACUMUL", "FICHA_FUNC", "CONTRACHEQUE", "CTC", "ATO"}
+FUNCTIONAL_DOCS = {"NOMEACAO", "POSSE", "EXAME_ADM", "DECL_BENS", "DECL_ACUMUL", "FICHA_FUNC", "CONTRACHEQUE", "CTC", "ATO",
+                   "PROCESSO"}
 
 
 def doc_folder(doc_type: str) -> str:

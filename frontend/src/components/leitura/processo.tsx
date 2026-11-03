@@ -104,9 +104,13 @@ type Prefill = {
   pessoa: string;
   vinculos: { id: string; rotulo: string; massa: string }[];
   folhas: { id: string; rotulo: string; massa: string }[];
+  usa_folha: boolean;
   sugestao: Record<string, string | number | boolean | null>;
 };
-type Result = { concessao: string; processo: string; beneficio: string; folha: string; pago_ate: string; comprev_averbacoes: number; tce: string; avisos: string[] };
+type Result = {
+  concessao: string; processo: string; beneficio: string | null; finalidade: "TCE" | "TCE_FOLHA" | "FOLHA"; folha: string | null;
+  pago_ate: string | null; comprev_averbacoes: number; tce: string; avisos: string[]; pendencias_tce: string[]; deliberacao260_preenchida?: string[];
+};
 
 export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () => void }) {
   const { can } = useSession();
@@ -120,12 +124,24 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
     const cid = res?.concessao ?? job.concession;
     return (
       <Card>
-        <CardHeader><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-success" /> Benefício implantado</CardTitle></CardHeader>
+        <CardHeader><CardTitle className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-success" />
+          {res?.finalidade === "TCE" ? "Concessão registrada para a Deliberação 260" : "Benefício implantado"}</CardTitle></CardHeader>
         <CardContent className="space-y-2 text-xs">
-          {res && <p>Processo <b>{res.processo}</b> · folha <b>{res.folha}</b> · pago pelo sistema anterior até <b>{res.pago_ate}</b> (sem retroativo desse período) · TCE-RJ: <b>{res.tce}</b>
+          {res && <p>Processo <b>{res.processo}</b> · {res.finalidade === "TCE"
+            ? <>registrado só para a Deliberação TCE-RJ 260 (<b>fora da folha</b> — pode ser incluído na folha depois, na concessão)</>
+            : <>folha <b>{res.folha}</b> · pago pelo sistema anterior até <b>{res.pago_ate}</b> (sem retroativo desse período)</>}
+            {" "}· TCE-RJ: <b>{res.tce}</b>
             {res.comprev_averbacoes > 0 && <> · <b>{res.comprev_averbacoes}</b> averbação(ões) para o COMPREV</>}</p>}
+          {res && res.finalidade !== "FOLHA" && (res.pendencias_tce.length === 0
+            ? <p className="text-success">✓ Deliberação 260 pronta: Ficha FATIMA e SalContr.txt podem ser gerados.</p>
+            : <div className="rounded border border-warning bg-warning-soft/40 p-2"><b>Falta para a Deliberação 260 sair completa:</b>
+              <ul className="ml-4 list-disc">{res.pendencias_tce.map((p) => <li key={p}>{p}</li>)}</ul></div>)}
+          {res && (res.deliberacao260_preenchida ?? []).length > 0 && (
+            <div className="rounded border border-success-border bg-success-soft/40 p-2"><b>Deliberação 260 já preenchida com o que foi lido</b> (confira nos passos):
+              <ul className="ml-4 list-disc">{res.deliberacao260_preenchida!.map((p) => <li key={p}>{p}</li>)}</ul></div>)}
           {res?.avisos.map((a, i) => <p key={i} className="text-warning">⚠ {a}</p>)}
           <div className="flex flex-wrap gap-2">
+            {res?.finalidade !== "FOLHA" && <Button asChild size="sm"><Link href={`/deliberacao260/${cid}`}>Continuar na Deliberação 260 (passo 1)</Link></Button>}
             <Button asChild size="sm" variant="outline"><Link href={`/concessao/processo/${cid}`}>Abrir a concessão</Link></Button>
             <Button asChild size="sm" variant="outline"><Link href={`/concessao/processo/${cid}/ficha`}>Ficha FATIMA</Link></Button>
             {job.person && <Button asChild size="sm" variant="outline"><Link href={`/cadastros/pessoas/${job.person}`}>Pasta do Servidor</Link></Button>}
@@ -148,13 +164,15 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
     <FormField label={label} htmlFor={`im-${k}`} hint={hint}><Input id={`im-${k}`} value={v(k)} onChange={set(k)} {...props} /></FormField>
   );
 
+  const soTce = v("finalidade") === "TCE";
   const implantar = async () => {
     setBusy(true);
     try {
       const body = Object.fromEntries(Object.keys({ ...s, ...f }).map((k) => [k, k in f ? f[k] : s[k]]));
       const r = await api<Result>(`leitura/leituras/${job.id}/implantar`, { method: "POST", body: { ...body, password } });
       setRes(r);
-      toast.success(`Aposentadoria implantada na folha ${r.folha} (processo ${r.processo}).`);
+      toast.success(r.finalidade === "TCE" ? `Concessão registrada para a Deliberação 260 (processo ${r.processo}).`
+        : `Aposentadoria implantada na folha ${r.folha} (processo ${r.processo}).`);
       onChanged();
     } catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
   };
@@ -166,9 +184,24 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
       <CardContent className="space-y-4 text-xs">
         <p className="text-muted-foreground">
           Para aposentadoria que o RPPS já concedeu (o processo veio digitalizado). O sistema registra a concessão como concluída
-          (sem passar de novo por Jurídico e Presidência), cria o processo no Protocolo com o número original, implanta na folha
-          e encerra o vínculo. Fica pronto para a Ficha FATIMA e para o COMPREV.
+          (sem passar de novo por Jurídico e Presidência), cria o processo no Protocolo com o número original e encerra o vínculo.
+          Fica pronto para a Ficha FATIMA (Deliberação 260) e para o COMPREV.
         </p>
+        <div className="rounded-md border bg-muted/30 p-3">
+          <div className="mb-1 font-semibold">Finalidade</div>
+          {pre.data.usa_folha ? (
+            <div className="flex flex-wrap gap-4">
+              <label className="flex items-center gap-2"><input type="radio" name="im-finalidade" checked={v("finalidade") === "TCE_FOLHA"}
+                onChange={() => setF((x) => ({ ...x, finalidade: "TCE_FOLHA" }))} /> <b>Deliberação 260 + folha</b> (o SIST passa a pagar o benefício)</label>
+              <label className="flex items-center gap-2"><input type="radio" name="im-finalidade" checked={soTce}
+                onChange={() => setF((x) => ({ ...x, finalidade: "TCE" }))} /> <b>Só Deliberação 260</b> (o benefício continua pago por outro sistema)</label>
+              <label className="flex items-center gap-2"><input type="radio" name="im-finalidade" checked={v("finalidade") === "FOLHA"}
+                onChange={() => setF((x) => ({ ...x, finalidade: "FOLHA" }))} /> <b>Só folha</b> (sem a Deliberação 260)</label>
+            </div>
+          ) : (
+            <p><b>Só Deliberação 260</b> — esta instituição não usa a folha de benefícios do SIST (Administração › Instituição).</p>
+          )}
+        </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <FormField label="Benefício" htmlFor="im-tipo">
             <Select id="im-tipo" value="APOSENTADORIA" disabled><option value="APOSENTADORIA">Aposentadoria</option></Select>
@@ -178,7 +211,8 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
               <option value="">Selecione…</option>{MODALIDADES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
             </Select>
           </FormField>
-          <FormField label="Vínculo" htmlFor="im-vinculo" className="lg:col-span-2">
+          <FormField label="Vínculo" htmlFor="im-vinculo" className="lg:col-span-2"
+            hint={!v("vinculo") && v("finalidade") !== "FOLHA" ? "Sem vínculo a Deliberação 260 não sai: depois de registrar, informe órgão e matrícula no quadro da Deliberação 260 da concessão." : undefined}>
             <Select id="im-vinculo" value={v("vinculo")} onChange={set("vinculo")}>
               <option value="">Sem vínculo</option>{pre.data.vinculos.map((l) => <option key={l.id} value={l.id}>{l.rotulo}</option>)}
             </Select>
@@ -190,10 +224,12 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
           {T("publicacao_veiculo", "Veículo de publicação")}
           {T("inicio", "Início do benefício", { type: "date" }, "Data de vigência (em geral, a publicação).")}
           {T("valor", "Valor atual do benefício (R$)", {}, String(s.valor_origem || "Use o contracheque de inativo mais recente."))}
-          <FormField label="Folha" htmlFor="im-folha">
-            <Select id="im-folha" value={v("folha")} onChange={set("folha")}>{pre.data.folhas.map((g) => <option key={g.id} value={g.id}>{g.rotulo}</option>)}</Select>
-          </FormField>
-          {T("pago_ate", "Pago pelo sistema anterior até", { type: "month" }, "A folha do SIST não paga retroativo até este mês.")}
+          {!soTce && <>
+            <FormField label="Folha" htmlFor="im-folha">
+              <Select id="im-folha" value={v("folha")} onChange={set("folha")}>{pre.data.folhas.map((g) => <option key={g.id} value={g.id}>{g.rotulo}</option>)}</Select>
+            </FormField>
+            {T("pago_ate", "Pago pelo sistema anterior até", { type: "month" }, "A folha do SIST não paga retroativo até este mês.")}
+          </>}
           {T("processo_original", "Nº do processo original")}
           {T("requerimento_data", "Data do requerimento", { type: "date" })}
           <label className="flex items-center gap-2 self-end pb-2"><Checkbox checked={b("integralidade")} onChange={set("integralidade")} /> Integralidade</label>
@@ -211,7 +247,8 @@ export function ImplantCard({ job, onChanged }: { job: JobLite; onChanged: () =>
           <FormField label="Sua senha (assinatura eletrônica)" htmlFor="im-senha">
             <Input id="im-senha" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-64" />
           </FormField>
-          <Button onClick={implantar} disabled={busy || !password}>{busy ? <Loader2 className="animate-spin" /> : <Rocket />} Implantar na folha</Button>
+          <Button onClick={implantar} disabled={busy || !password}>{busy ? <Loader2 className="animate-spin" /> : <Rocket />}
+            {soTce ? " Registrar para a Deliberação 260" : " Implantar na folha"}</Button>
         </div>
       </CardContent>
     </Card>

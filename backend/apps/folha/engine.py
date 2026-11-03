@@ -241,6 +241,7 @@ def _monthly_base(ctx: Context, b) -> Slip:
             s.add(retro_rub, prev, reference=f"RRA {s.rra_months} mês(es)", name=f"{retro_rub.name} (anos anteriores)")
             s.rra_income = prev
             s.warnings.append("Retroativo de anos anteriores: 13º desses anos não incluído — lance como diferença.")
+    _differences(ctx, b, s)
 
     if rub.inc_ir:
         s.taxable += s.benefit_value
@@ -262,6 +263,57 @@ def _monthly_base(ctx: Context, b) -> Slip:
         if r.inc_margem:
             s.margin_base += sign * q(value)
     return s
+
+
+def _differences(ctx: Context, b, s: Slip):
+    """Diferenças de revisão/decisão judicial/TCE (`diferencas.py`) pendentes: ano corrente no mês, anos anteriores
+    como RRA; total negativo = reposição ao erário (rubrica 0401)."""
+    from .models import Difference
+
+    for d in (Difference.objects.filter(benefit=b, status="PENDENTE", pay_from__lte=ctx.m0)
+              .filter(Q(paid_run__isnull=True) | Q(paid_run=ctx.run)).select_related("process")):
+        cur = prev = ccur = cprev = ZERO
+        nprev = 0
+        for x in d.months:
+            v, c = Decimal(x["diferenca"]), Decimal(x["contribuicao"])
+            if int(x["competencia"][:4]) == ctx.m0.year:
+                cur, ccur = cur + v, ccur + c
+            else:
+                prev, cprev, nprev = prev + v, cprev + c, nprev + 1
+        label = f"Diferenças — {d.get_origin_display().lower()}{' — proc. ' + d.process.code if d.process_id else ''}"
+        rub = ctx.rubrics.calc("RETROATIVO")
+        if cur >= 0 and prev >= 0:
+            if cur:
+                s.add(rub, cur, reference=f"{d.start:%m/%Y} a {d.end:%m/%Y}", name=label)
+                if rub.inc_ir:
+                    s.taxable += cur
+                    s.pension_income += cur
+                s.contrib += max(ZERO, ccur)
+            if prev:
+                s.add(rub, prev, reference=f"RRA {nprev} mês(es)", name=f"{label} (anos anteriores)")
+                s.rra_income += prev
+                s.rra_contrib += max(ZERO, cprev)
+                s.rra_months += nprev
+        else:  # redução (ou sinais mistos): o líquido do período
+            net = cur + prev
+            if net > 0:
+                s.add(rub, net, reference=f"{d.start:%m/%Y} a {d.end:%m/%Y}", name=label)
+                if rub.inc_ir:
+                    s.taxable += net
+                    s.pension_income += net
+            elif net < 0:
+                rep = ctx.rubrics.code("0401")
+                if rep is None:
+                    s.warnings.append("Diferença negativa sem a rubrica 0401 (reposição ao erário) vigente.")
+                    continue
+                s.add(rep, -net, reference=f"{d.start:%m/%Y} a {d.end:%m/%Y}", name=f"Reposição — {label}")
+                if ccur + cprev < 0:
+                    s.warnings.append("Contribuição descontada a maior no período da redução: confira a devolução.")
+        Difference.objects.filter(pk=d.pk).update(paid_run=ctx.run)
+        s.memory.setdefault("diferencas", []).append({"id": str(d.pk), "origem": d.get_origin_display(),
+                                                      "processo": d.process.code if d.process_id else "",
+                                                      "ano_corrente": str(cur), "anos_anteriores": str(prev),
+                                                      "meses": d.months})
 
 
 def _contributions(ctx: Context, slips: list[Slip], decimo: bool = False):

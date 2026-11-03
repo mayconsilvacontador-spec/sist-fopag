@@ -32,7 +32,10 @@ SERVIDORES_COLUMNS = [
     ("CLASSE_NIVEL", "Classe / nível / referência."),
     ("VENCIMENTO_BASE", "Ex.: 3500,00. Em branco = usa a Tabela de vencimentos do cargo."),
     ("CARGA_HORARIA", "Horas semanais. Ex.: 40."),
-    ("REGIME", "ESTATUTARIO ou CELETISTA (padrão ESTATUTARIO)."),
+    ("TIPO_VINCULO", "EFETIVO (padrão), COMISSIONADO (só cargo em comissão: contribui ao INSS) ou ESTAGIARIO "
+                     "(sem contribuição). Aceita também o código 1 a 6."),
+    ("REGIME", "ESTATUTARIO ou CELETISTA (padrão ESTATUTARIO; comissionado e estagiário: CELETISTA)."),
+    ("PREVIDENCIA_COMPLEMENTAR", "S = contribui ao RPPS só até o teto do RGPS (admitido após a previdência complementar)."),
     ("FORMA_ADMISSAO", "1 Contrato temporário, 2 Prazo indeterminado, 3 Concurso público (padrão), 4 Nomeação direta."),
     ("MASSA", "PREVIDENCIARIO (padrão) ou FINANCEIRO."),
     ("DATA_NOMEACAO", "Obrigatório. dd/mm/aaaa."),
@@ -44,6 +47,10 @@ SERVIDORES_COLUMNS = [
     ("BANCO", "Código do banco (ex.: 001). Precisa estar em Cadastros › Bancos."),
     ("AGENCIA", ""), ("CONTA", ""), ("CONTA_DV", ""), ("TIPO_CONTA", "CORRENTE (padrão), POUPANCA ou SALARIO."),
 ]
+
+# TIPO_VINCULO por nome (o código 1–6 também vale: LinkType)
+LINK_TYPES = {"EFETIVO": "1", "EFETIVO_COMISSAO": "2", "ESTAVEL": "3", "OUTROS": "4", "COMISSIONADO": "5",
+              "ESTAGIARIO": "6"}
 
 COMPLEMENT_KINDS = [  # (colunas que identificam o arquivo, tipo)
     ({"CPF", "MATRICULA", "DATA_NOMEACAO", "CARGO"}, "admissoes"),
@@ -133,7 +140,12 @@ class ComplementMixin:
             if b is None:
                 raise RowError(f"banco {code} não cadastrado em Cadastros › Bancos")
             bank = str(b.pk)
-        regime = _s(row.get("REGIME")).upper() or "ESTATUTARIO"
+        tipo = _s(row.get("TIPO_VINCULO")).upper().replace("Á", "A")
+        tipo = LINK_TYPES.get(tipo, tipo.removesuffix(".0"))
+        if tipo and tipo not in {"1", "2", "3", "4", "5", "6"}:
+            raise RowError(f"TIPO_VINCULO inválido: {tipo} (use EFETIVO, COMISSIONADO ou ESTAGIARIO)")
+        tipo = int(tipo or 1)
+        regime = _s(row.get("REGIME")).upper() or ("CELETISTA" if tipo >= 5 else "ESTATUTARIO")
         massa = _s(row.get("MASSA")).upper() or "PREVIDENCIARIO"
         if massa not in self.segments:
             raise RowError(f"MASSA {massa} não está ativa nesta instituição")
@@ -153,7 +165,8 @@ class ComplementMixin:
                        "mobile": _s(row.get("CELULAR"))[:20]},
             "vinculo": {"organ": str(organ.pk), "position": str(position.pk), "registration": registration,
                         "class_level": _s(row.get("CLASSE_NIVEL")), "base_salary": str(venc) if venc else "",
-                        "weekly_hours": hours,
+                        "weekly_hours": hours, "link_type": tipo,
+                        "complementary_pension": _s(row.get("PREVIDENCIA_COMPLEMENTAR")).upper()[:1] in ("S", "1"),
                         "regime": regime if regime in ("ESTATUTARIO", "CELETISTA") else "ESTATUTARIO",
                         "admission_form": only_digits(_s(row.get("FORMA_ADMISSAO")))[:1] or 3, "segment": massa,
                         "nomeacao": d("DATA_NOMEACAO"), "exercicio": d("DATA_POSSE"),

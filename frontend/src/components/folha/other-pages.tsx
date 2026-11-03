@@ -40,7 +40,7 @@ function Payslips() {
     person ? `folha/contracheques${qs({ beneficiary: person.id, page })}` : null, fetcher);
   return (
     <>
-      <PageHeader title="Contracheques" breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Contracheques" }]}
+      <PageHeader title="Contracheques" breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Contracheques" }]}
         description="Demonstrativos de pagamento por beneficiário. Para ver todos os contracheques de uma folha, abra a folha em Folha Mensal." />
       <Card className="mb-3 p-4"><div className="max-w-md"><PersonPicker value={person} onChange={(p) => { setPerson(p); setPage(1); }} /></div></Card>
       {error && <ErrorState error={error} />}
@@ -82,7 +82,7 @@ function Retro() {
   const { data, error } = useSWR<Paginated<RetroRow>>(`folha/retroativos${qs({ page })}`, fetcher);
   return (
     <>
-      <PageHeader title="Retroativos" breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Retroativos" }]}
+      <PageHeader title="Retroativos" breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Retroativos" }]}
         description="Calculados automaticamente na primeira folha de cada benefício concedido no SIST: meses desde o início do benefício. Meses de anos anteriores são tributados como RRA (Lei 7.713/1988, art. 12-A). Para outros acertos, use Diferenças." />
       {error && <ErrorState error={error} />}
       <Card>
@@ -130,7 +130,7 @@ function Income() {
   );
   return (
     <>
-      <PageHeader title="Informe de Rendimentos" breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Informe de Rendimentos" }]}
+      <PageHeader title="Informe de Rendimentos" breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Informe de Rendimentos" }]}
         description="Comprovante de rendimentos pagos e de IRRF (modelo da Receita Federal). Considera as folhas FECHADAS ou PAGAS do ano."
         actions={data && <Button variant="outline" onClick={() => window.print()}><Printer /> Imprimir</Button>} />
       <Card className="mb-3 grid gap-3 p-4 sm:grid-cols-[1fr_140px] print:hidden">
@@ -185,7 +185,7 @@ function Exemptions() {
   const { data, error, mutate } = useSWR<Paginated<Exemption>>(`folha/isencoes-ir${qs({ page })}`, fetcher);
   return (
     <>
-      <PageHeader title="Isenção de IR — moléstia grave" breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Isenção de IR" }]}
+      <PageHeader title="Isenção de IR — moléstia grave" breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Isenção de IR" }]}
         description="Lei 7.713/1988, art. 6º, XIV: proventos de aposentadoria e pensão de portadores de moléstia grave, comprovada por laudo pericial de serviço médico oficial, são isentos de IRRF."
         actions={can("folha.beneficiarios", "incluir") && <Button onClick={() => setAdding(true)}><Plus /> Nova isenção</Button>} />
       {error && <ErrorState error={error} />}

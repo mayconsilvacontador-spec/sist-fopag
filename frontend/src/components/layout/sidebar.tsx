@@ -58,7 +58,10 @@ export function Sidebar() {
   useEffect(() => {
     if (activeGroup?.items) setOpen((o) => ({ ...o, [activeGroup.key]: true }));
   }, [activeGroup]);
-  const pending = (key: string) => summary?.por_grupo?.[key]?.total ?? 0;
+  const pending = (key: string) => {
+    const g = groups.find((x) => x.key === key);
+    return (g?.alerts ?? [key]).reduce((n, k) => n + (summary?.por_grupo?.[k]?.total ?? 0), 0);
+  };
 
   return (
     <aside className={cn("fixed inset-y-0 left-0 z-30 flex flex-col border-r bg-sidebar text-sidebar-foreground transition-[width] duration-200",

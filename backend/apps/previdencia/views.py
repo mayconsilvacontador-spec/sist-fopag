@@ -84,7 +84,7 @@ class ContributionSalaryViewSet(InstitutionScopedMixin, mixins.ListModelMixin, m
     filterset_fields = ["person", "regime"]
     pagination_class = None
     parser_classes = [JSONParser, MultiPartParser, FormParser]
-    action_permissions = {"import_csv": "incluir", "import_batch": "incluir", "salcontr": "exportar"}
+    action_permissions = {"import_csv": "incluir", "import_batch": "incluir", "salcontr": "exportar", "modelo": "visualizar"}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -100,6 +100,14 @@ class ContributionSalaryViewSet(InstitutionScopedMixin, mixins.ListModelMixin, m
         log_event("CREATE", module="previdenciaria.historico_contributivo", obj=person,
                   object_repr="Importação de salários de contribuição", extra=result | {"erros": len(result["erros"])})
         return Response(result)
+
+    @action(detail=False, methods=["get"])
+    def modelo(self, request):
+        """Modelo Excel para importar os salários de contribuição de uma pessoa."""
+        resp = HttpResponse(services.salaries_template_xlsx(),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="modelo-salarios-contribuicao.xlsx"'
+        return resp
 
     @action(detail=False, methods=["post"], url_path="import-lote")
     def import_batch(self, request):

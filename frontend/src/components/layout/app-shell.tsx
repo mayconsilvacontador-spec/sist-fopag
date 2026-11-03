@@ -55,7 +55,8 @@ function Frame({ children }: { children: React.ReactNode }) {
       <div className="print:hidden"><Sidebar /></div>
       <div className={cn("flex min-h-screen flex-col transition-[padding] duration-200 print:pl-0", collapsed ? "pl-sidebar-collapsed" : "pl-sidebar")}
         style={bg}>
-        <div className="print:hidden"><Topbar /></div>
+        {/* barra superior FIXA no alto (a faixa das abas fica presa logo abaixo dela): nada do conteúdo passa por cima */}
+        <div className="sticky top-0 z-20 print:hidden"><Topbar /></div>
         <PageTabsProvider userId={me.user.id}>
           <main className="flex-1 px-6 py-5 print:p-0">{children}</main>
         </PageTabsProvider>

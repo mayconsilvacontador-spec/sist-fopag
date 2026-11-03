@@ -90,6 +90,31 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     no ato). Cada ato de setor (envio ao Jurídico e publicação também pedem senha) exige o checklist do setor completo
     (`require_complete`) e o assina (`seal`: SHA-256 na trilha e no andamento do Protocolo). Só o setor que está com o
     processo altera o seu checklist (`SECTOR_BY_STAGE`).
+    ARQUIVOS DA DELIBERAÇÃO 260 (`concessao/del260.py`, leiaute oficial "Arquivos de Importação — versão 2014,
+    servidores civis"; endpoints `concessoes/<id>/deliberacao260/` (conferência), `.../zip/`, `.../dados/`; quadro
+    `Del260Card` na concessão): AtoApos (1138 posições), TempServAntes/Apos (PersonTime), Afastam (eventos que não
+    contam, por período EC20/EC41), FictoFer/FictoLic e Acumula (`Concession.ficto_ferias/ficto_licencas/
+    acumulacoes`), UltRemun/Provento (`Parcel`), SalContr (`salcontr_txt`), DemMagis (professor); Latin-1, CR+LF,
+    ZIP com LEIA-ME. `Institution.sigfis_code` = unidade gestora; `Concession.tce_modality` (01–09, senão
+    `suggested_modality`). Reproduz byte a byte o exemplo fictício 000001/2026 (`tests/test_deliberacao260_arquivos.py`).
+    Pensão (AtoPensao/Benefic) ainda não.
+    CONFERÊNCIA PASSO A PASSO (`concessao/del260_review.py`, tela `/deliberacao260/[id]`, lista `/deliberacao260`, módulo
+    `concessao.tce`): 10 passos (Informações iniciais, Tempo, Última remuneração, Salários, Proventos, Atos, Acumulação,
+    Magistério, Documentos, Pendências) com as CRÍTICAS do manual FATIMA Parte II (versão 2023): ERRO = obrigatório vazio
+    ou regra violada; ALERTA = opcional/excepcional; cada uma com a página do manual ("II-n"). `review(c)` só lê;
+    `save_step` (endpoint `deliberacao260/passo/`) grava — dados do ato só em concessão de PROCESSO_DIGITALIZADO;
+    `Concession.del260_extra` (competência da última remuneração, sem acumulação, último cargo, média). Documentos do
+    Anexo II conferidos nos processos lidos (Leitor) e na pasta do servidor. Última remuneração pelo contracheque da
+    atividade (`del260.active_payslips`/`set_last_remuneration`); salários por planilha (`previdencia/salarios/modelo/`).
+    O ZIP sai mesmo com erros (confirmação na tela) — gerar não é enviar.
+    `/deliberacao260` é a PÁGINA PRINCIPAL (enviar PDF + lista de leituras e concessões); a leitura é o PASSO 0
+    (`/deliberacao260/leitura/[id]` antes de implantar; dentro do passo a passo depois — `review().leitura`, `JobView`).
+    PREENCHIMENTO AUTOMÁTICO (`del260.prefill_from_reading`, chamado ao implantar e pelo botão "Preencher com a leitura",
+    endpoint `deliberacao260/preencher/`): só o que está VAZIO — última remuneração (contracheque da atividade), média/fator
+    (`calculo.media`/`calculo.fator` da memória), salários (`documento.salarios` da tabela do histórico, só PDF digital),
+    Parcela Única (MÉDIA), acumulação (declaração), classificação/fundamentação da validade (`ato.vigencia`) e legislação local.
+    Processo FICTÍCIO de teste (fora do repositório): `Downloads\processo_ficticio_del260` (PDF digital de 16 págs com os
+    12 documentos que o leitor reconhece, planilha de salários no modelo, LEIA-ME e o gerador `gera_processo_ficticio.py`).
     Sempre ligado a um processo do Protocolo), `Parcel`, `PensionQuota`, `Benefit` (um por
     beneficiário/cota, ligado a uma `PayrollGroup` — é o que a folha lê), `BenefitEvent`
     (revisão/suspensão/restabelecimento/cessação/reversão). Pensão em `services._calc_pension` (EC 103 art. 23
@@ -105,9 +130,42 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     Motor em `engine.py` (dias comerciais, retroativo só de benefício com `concession`, RRA de anos anteriores,
     contribuição sobre o excedente ao teto — na pensão, teto sobre o total das cotas e rateio —, IRRF por
     beneficiário, pensão alimentícia iterativa, margem consignável, 13º por avos); IR/contribuição em `tax.py`.
+    SÉRIES HISTÓRICAS em `folha/historico.py` (`IRRF_HISTORY` 01/1991–01/2024, conferida pela conta da progressiva;
+    `RGPS_CEILING_PRE_1994` 01/1991–06/1994 em Cr$/CR$/URV — fontes secundárias, CONFERIR), gravadas por
+    `institutions.services.seed_history` (só vigências anteriores à primeira; linha pode ter descrição própria).
     Carga: `manage.py seed_payroll --institution PREVIBAM` (18 rubricas, `irrf.tabela` 2024/2025/2026,
     `folha.aliquota_segurado` 14% desde 09/2025, `folha.margem_consignavel` 35%). O painel usa
     sempre `RealPayrollProvider` (beneficiários = benefícios ativos; valores = última folha calculada; sem DEMO). Arquivo CNAB fica para a Fase 7 (hoje: relação de crédito).
+  - ATO COM PROCESSO (prioridade 2): `folha.Entry.process`, `pessoal.ActiveEntry.process` e `Readjustment.process`
+    (FK Protocolo; `protocolo.services.process_for` aceita id ou "N/AAAA"; tela: `components/shared/process-picker.tsx`;
+    reajuste leva o processo ao `BenefitEvent`; planilha de variáveis liga PROCESSO no formato N/AAAA).
+    ABONO ANIVERSÁRIO (`folha/abono.py`, tela Folha › Abono aniversário, endpoint `folha/abono-aniversario/`, módulo
+    folha.diferencas): regra da lei no parâmetro `folha.abono_aniversario` {valor, rubrica (0060 criada: provento c/
+    IRRF, sem RPPS/13º), publico, lei}; `grant` = lançamento MANUAL só no mês do aniversário (folha fechada → próxima
+    aberta), exige processo, um por benefício/ano (descrição "Aniversário AAAA").
+    DIFERENÇAS (`folha/diferencas.py`, `Difference`, tela Folha › Diferenças, endpoint `folha/diferencas-beneficio/`,
+    módulo folha.retroativos): pago (contracheques fechados; antes do SIST = `old_amount`) × devido mês a mês + 13º,
+    contribuição pelo teto/alíquota de cada mês; engine `_differences` paga em `pay_from` (ano corrente no mês, anos
+    anteriores RRA, negativo = 0401 reposição); fechar marca PAGA (close_effects), reabrir volta. Revisão implantada com
+    efeito passado gera sozinha (`from_revision`); `set_revision` tem origem REVISAO/JUDICIAL/TCE e prazo de
+    cumprimento (vira o vencimento do processo). Vale para benefício importado.
+    CONFERÊNCIA COM O SISTEMA ANTERIOR (`folha/conferencia.py`, aba da folha mensal): `LegacyPayrollLine` (separada da
+    ficha financeira dos ativos), leiaute da ficha; `compare` por beneficiário (proventos, descontos, contribuição,
+    IRRF, líquido) + "só no sistema anterior" (beneficiário não implantado).
+  - GESTÃO DA FOLHA (menu Folha de Pagamento › Gestão da folha + menu próprio Simulação de Impacto):
+    RELATÓRIO DA FOLHA PROCESSADA (`folha/relatorio_folha.py`, endpoint `folha/relatorio-folha/?ano&mes&grupo&plano&formato=pdf`,
+    tela `/folha/relatorio-processada`): modelo da "Folha Analítica (Processada)" da prefeitura — por beneficiário/servidor as
+    rubricas (proventos antes dos descontos), resumo por rubrica, por tipo de benefício/paridade (ativos: por órgão) e
+    demonstrativo (inativos/pensionistas; ativos: efetivo × comissionado, bases RPPS/RGPS, contribuições e patronal).
+    Grupos/planos: Aposentadorias e Pensões × FINANCEIRO/PREVIDENCIARIO/COMPRA_VIDAS (`PayrollGroup.segment`); Ativos ×
+    FINANCEIRO/PREVIDENCIARIO (efetivos, massa do vínculo)/COMISSIONADOS (`LinkType` 5)/ESTAGIARIOS (6) — tipos 5 e 6 ficam
+    fora da base SPREV. PDF desenhado com PyMuPDF em colunas fixas (sem travessão: fonte base14).
+    REAJUSTE EM MASSA (`folha/reajuste.py`, `Readjustment`/`ReadjustmentItem`, módulo `folha.reajuste`, tela `/folha/reajuste`):
+    simulado (lista anterior/novo) → aplicado com senha; benefícios: `BenefitEvent` REAJUSTE + novo `amount` (bloqueado se a
+    folha da vigência já fechou); ativos: `new_scale` na tabela (adicionais em % acompanham) + opção de estender aos com
+    paridade do mesmo cargo. SIMULAÇÃO DE IMPACTO (`reajuste.simulate`, `folha/simulacao/`, módulo `folha.simulacao`,
+    tela `/simulacao-impacto`): vários % de uma vez, por grupo/plano e por cargo; custo líquido (− contribuição sobre o
+    excedente do teto; + patronal dos ativos), anual ×13. Nada é gravado.
   - `pessoal` (**Folha de ATIVOS**, menu "Folha de Ativos", módulos `ativos.*`, para todos os tipos de órgão —
     separada da folha de benefícios): `SalaryScale` (tabela de vencimentos cargo × nível com vigência; reajuste =
     `new_scale` encerra a anterior), `ActiveRubric` (sugestão `DEFAULT_RUBRICS` no 1º acesso; cálculos VENCIMENTO,
@@ -117,6 +175,26 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     `services.calculate_link`: dias comerciais (licença sem vencimento reduz), vencimento pela tabela ou
     `link.base_salary`, faltas do histórico funcional, RPPS = `folha.aliquota_segurado` (teto do RGPS se previdência
     complementar), patronal informativa (`arrecadacao.aliquota_patronal`), IRRF via `folha.tax.compute_ir`.
+    CONTRIBUIÇÃO PELO TIPO DE VÍNCULO (`services.social_security`): efetivo/estável estatutário = RPPS; comissionado
+    (`LinkType` 5) ou CELETISTA = INSS progressivo (`folha.tax.inss_contribution`, parâmetro `inss.tabela` — 2026 a
+    CONFERIR —, rubrica CONTRIB_INSS criada sozinha se faltar), fora das massas/DIPR/patronal do RPPS; estagiário (6) =
+    sem contribuição. Tabela padrão de servidores tem TIPO_VINCULO (EFETIVO/COMISSIONADO/ESTAGIARIO ou 1–6) e
+    PREVIDENCIA_COMPLEMENTAR. VARIÁVEIS DO MÊS (`pessoal/variaveis.py`, Lançamentos dos ativos › "Planilha de
+    variáveis do mês", endpoints `ativos/lancamentos/modelo-variaveis/` e `importar-variaveis/`): uma linha por
+    servidor × rubrica (LANCAMENTO → `ActiveEntry` da competência, ATE/PARCELAS; FALTAS → evento FALTAS), PROCESSO na
+    referência; conferir → gravar, tudo ou nada; linha igual já lançada é ignorada; folha FECHADA recusa.
+    13º, FÉRIAS E RESCISÃO: `ActiveRun.kind` MENSAL | ADIANTAMENTO_13 (`percent`, sem descontos) | DECIMO (uma por
+    órgão × ano; avos = meses com ≥ 15 dias sem licença sem vencimento; − adiantamento das folhas FECHADAS; CONTRIB_13/
+    IRRF_13 em separado, tributação exclusiva). Base = `integral_remuneration` (rubricas `inc_13`, 30 dias). Mensal:
+    1/3 pelas FÉRIAS (EventType FERIAS) que começam no mês (`ativos.ferias_pagamento` = MES_ANTERIOR antecipa), sem
+    RPPS por padrão; RESCISÃO (vínculo com fim no mês) = 13º proporcional + férias não gozadas + 1/3 indenizadas
+    (`vacation_balance`, vencidas limitadas a 60 dias, sem RPPS/IRRF) com aviso para conferir. Estagiário sem 13º/1/3.
+    Rubricas calculadas novas criadas sozinhas (`ensure_calc_rubric`). Relatório/DIPR/reajuste filtram por `run.kind`.
+    PAGAMENTO DOS ATIVOS: relação de crédito (`services.credit_list`, `ativos/folhas/<id>/credito/`, ativos.folha:exportar)
+    e lote em Gestão Financeira › Pagamentos (`financeiro.PaymentBatch.active_run`, itens `active_payslip`): paga pela
+    conta do PRÓPRIO órgão (`TreasuryAccount.purpose` FOLHA_ATIVOS + `organ`, SEM plano — constraint; não recebe receitas);
+    CNAB com o CNPJ do órgão; todos os líquidos pagos → `ActiveRun` PAGA (`payment_date`; não reabre); reabrir exige
+    cancelar o lote.
     FICHA FINANCEIRA (`pessoal/ficha.py`, módulo `ativos.ficha_financeira`, endpoints `ativos/ficha-financeira/…`):
     importação do sistema anterior (`FinancialImport`/`FinancialLine`, leiaute `COLUMNS`, modelo Excel, ou PDF da
     FICHA FINANCEIRA ANUAL com texto digital lido por `pessoal/ficha_pdf.py` — uma página por ano, valor na coluna
@@ -137,7 +215,16 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     informado"). ALÍQUOTAS: `financeiro/aliquotas.py`, tela Arrecadação › Alíquotas (`arrecadacao/aliquotas/`, módulo
     `arrecadacao.aliquotas`): servidor e patronal com vigência sobre os parâmetros; aceita vigência nova ou HISTÓRICA
     (antes da primeira) — `set_parameter` sozinho só aceita posteriores.
-    Próximas etapas: 13º, férias + 1/3, rescisão, eSocial S-1200/S-1210 de ativos, crédito bancário, integração
+    MIGRAÇÃO de outro sistema (`pessoal/migracao.py`, tela Folha de Ativos › Migração de servidores, módulo
+    `ativos.migracao`): Excel com abas RUBRICAS (MESMO código do sistema de origem; VENCIMENTO/CONTRIB_RPPS/IRRF/FALTAS
+    renomeiam a rubrica única), TABELA_VENCIMENTOS (cargo × nível com VIGÊNCIA — sem ela os meses antigos usam o
+    `base_salary` atual), SERVIDORES (reaproveita o importador da tabela padrão) e LANCAMENTOS; tudo ou nada.
+    Regras por rubrica (`ActiveRubric`): `percent_base` (VENCIMENTO | BASE_RPPS | PROVENTOS — % da base calculado
+    depois dos proventos), `prorate` (valor fixo proporcional aos dias) e `rounding` (ARREDONDAR | TRUNCAR — o sistema de
+    Barra Mansa trunca os descontos e arredonda os proventos). FOLHA PARALELA (`migracao.parallel`, endpoint
+    `ativos/folhas/<id>/conferencia-anterior/`): contracheque do SIST × ficha financeira importada, rubrica por rubrica
+    pelo CÓDIGO; caso real 08/2011 conferido ao centavo (`tests/test_migracao_folha_ativos.py`, dados fictícios).
+    Próximas etapas: eSocial S-1200/S-1210 de ativos, integração
     com a Arrecadação (contribuições servidor/patronal da folha).
   - `esocial` (Fase 6): `EsocialEvent` (XML não assinado + pendências; PENDENTE→VALIDADO→EXPORTADO→ACEITO|
     REJEITADO; correção/retificação gera NOVO evento com `replaces`, nada é excluído) e `EsocialLog`. XMLs em
@@ -215,6 +302,39 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   PROCESSO_DIGITALIZADO, passo IMPLANTACAO, dados do TCE), `Parcel`, `Benefit` com **`paid_until`** (o motor da folha só
   gera retroativo depois desse mês), vínculo → APOSENTADO. Valor sugerido = contracheque de INATIVO mais recente.
   Pensão (instituidor/cotas) e modo em lote ficam para as etapas 3 e 4. `_money` aceita 1.234,56.
+  **PROCESSO INTEIRO num PDF** (> 3 páginas; calibrado com processo real de Mangaratiba, 45 págs, 45/45 certas):
+  `ocr.classify_pages` = título no ALTO da página (`TITLES`, no começo da linha/célula, sem números antes; `ANYWHERE`
+  para títulos que o OCR embaralha; linhas "fls. NN: ..." ignoradas), página sem título CONTINUA o documento anterior
+  (`CONTINUES`; `_continues` = assinatura, ex.: lançamentos datados do histórico funcional), página sem texto legível
+  (`_readable`, foto/manuscrito) vira documento à parte. Tipos novos: CAPA_PROCESSO, DESPACHO, PARECER,
+  HISTORICO_CONTRIBUICOES, DECLARACAO_OUTRA, PORTARIA_OUTRA (portaria sem aposentadoria/pensão), DECISAO_TCE.
+  `_process_fields`: ato (nº/data/valor), publicação (data por extenso com ruído — `_loose_date`), memória ("parcela
+  única"), contracheque de inativo, TCE (acórdão, sessão, envio, resultado LEGAL/RESSALVA/ILEGAL, nº do ato do recibo);
+  `_process_numbers` = nº do processo e do TCE mais repetidos → `prefill` preenche o TCE da implantação. Ao aplicar,
+  cada tipo vira um PDF com as suas folhas (`_parts_by_type`/`_split_pdf`) + cópia integral (DocumentType PROCESSO).
+  FINALIDADE da implantação (`implant`, campo `finalidade`): TCE_FOLHA (concessão IMPLANTADO + `Benefit` na folha) ou
+  TCE (só Deliberação 260: concessão na etapa REGISTRADO, sem `Benefit`; FATIMA/SalContr/TCE iguais — `FINAL_STAGES`).
+  `Institution.uses_benefit_payroll` (Administração › Instituição; False = só TCE). A finalidade é escolhida já na LEITURA
+  (`ReadingJob.purpose`, endpoint `leituras/<id>/finalidade/`, barra no cabeçalho) e vira o padrão do `prefill`. `include_in_payroll` (endpoint
+  `concessoes/<id>/incluir-folha/`, implantação:aprovar + senha) leva a REGISTRADO para a folha depois;
+  `tce_readiness` (`concessoes/<id>/pendencias-tce/`) lista o que falta para a Ficha FATIMA/SalContr.txt.
+  Terceira finalidade FOLHA ("Só folha": benefício na folha, sem TCE nem alerta "enviar ao TCE"). CONFERÊNCIAS sem
+  falsos positivos (`run_checks`): identidade só nos documentos do servidor (`OTHER_PEOPLE_DOCS` fora), CPF consolidado
+  ("confirmado em N documentos", mascarado), variações de nome agrupadas (`_merge_name_variants`), contas de CTC/
+  contracheque lidas por OCR (`_by_ocr`) = "aviso — conferir" (erro só em leitura digital); total da CTC = tempo
+  líquido apurado (não o "total para aposentadoria"). `deliberacao260_coverage` = painel "Preparação para a
+  Deliberação 260" (conferido / a conferir / não localizado, por grupo).
+  OCR: Tesseract com `OMP_THREAD_LIMIT=1` (3x mais rápido) e 4 páginas em paralelo por chamada (~5 s/página).
+  LIMITES: 100 MB (pasta do servidor, Protocolo, checklist, leitura LOCAL; leitura por IA continua 30 MB — limite da
+  API); o middleware do Next não passa por /api (limitava o corpo a 10 MB).
+  SEPARAÇÃO AUTOMÁTICA (`services.scope_fields`, ao terminar a leitura/juntar): em processo de BENEFÍCIO (tem ato,
+  publicação, memória, TCE ou óbito) o contracheque que não é de inativo (competência < ato ou sem "inativo") vira
+  `uso=atividade` (só documento, campos ignorados com `motivo`); nome/CPF/matrícula de terceiros em documentos de outro
+  assunto também; vale até para confirmado, exceto o que a equipe restaurou (`restaurado`). CTC: líquido = bruto −
+  deduções (`ocr.normalize_ctc_rows`; corrigir célula recalcula). Dado/documento não localizado: `manual/` (página + valor
+  ou páginas do documento; entra conferido).
+  "Limpar leituras" (`leituras/limpar/`, editar): em aberto → DESCARTADO e todas `archived=True` (fora da lista;
+  `?arquivadas=1` = "Mostrar antigas"); nada é apagado.
 - `reports` (relatórios): catálogo em `apps/reports/registry.py` (`@report(codigo, modulo, titulo, descricao, filtros)`
   → colunas/linhas/totais); definições em `definitions.py` (previdenciários, benefícios, folha, financeiros, gerenciais,
   estatísticos, eSocial) e nos apps (ex.: `provadevida/reports.py`). Tela genérica `components/reports/reports-page.tsx`
@@ -250,6 +370,10 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   recolhido), grupo "Principal" (Painel, Alertas, Calendário), cor principal vermelho-vinho (tokens em globals.css),
   barra superior com voltar/avançar, busca central arredondada, ano, avisos e usuário; botão de recolher o menu na barra
   das abas; ponto laranja por pendência (`alerts/summary` → `por_grupo`).
+  Menu (nov/2026) por ÁREA: Cadastros (estrutura do ente), Departamento Pessoal (servidores, admissão, dependentes,
+  ficha financeira, importação/migração), Folha de Pagamento (seções Servidores ativos + Aposentados e pensionistas +
+  tabelas), Deliberação 260 (Leitor inteligente + processos concedidos); `MenuGroup.alerts` = prefixos do ponto laranja.
+  Barra superior FIXA (wrapper sticky no AppShell) com a faixa das abas logo abaixo.
   Menu (out/2026) enxuto: `MenuLeaf.section` (título de seção no grupo: Rotina do mês, Tabelas...) e
   `MenuLeaf.hidden` (telas repetidas fora do menu, mas na pesquisa global e nos títulos das abas). Uma tela por
   tarefa: Folha mensal faz o ciclo inteiro (Cálculo/Conferência/Fechamento/Reabertura/Painel/Arquivo bancário/
@@ -258,7 +382,8 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   `BenefitsScreen area="concessao"`) substitui Suspensão/Cessação/Reversão; Auditoria = um item (filtros na tela).
   Guia "Como fazer (passo a passo)" em `/guia` (rotinas com links por permissão).
 - Frontend: abas de telas abertas (estilo navegador) em `components/layout/page-tabs.tsx` (guardadas no
-  localStorage por usuário; o título vem do `PageHeader`; trocar de aba remonta a tela). Cadastros simples usam `components/shared/registry-page.tsx` (lista + `FormDialog`); códigos das tabelas
+  localStorage por usuário; o título vem do `PageHeader`; abas VIVAS: cada aba guarda a sua tela montada e escondida com o
+  `LayoutRouterContext`/caminho/parâmetros congelados — volta como foi deixada; fechar a aba descarta). Cadastros simples usam `components/shared/registry-page.tsx` (lista + `FormDialog`); códigos das tabelas
   em `frontend/src/lib/options.ts` (espelham o backend).
 - `frontend/` — Next.js 15 (App Router) + TypeScript + Tailwind 3 + shadcn/ui. Telas autenticadas em
   `frontend/src/app/(app)/`. O navegador nunca fala com o Django direto: passa pelo BFF em

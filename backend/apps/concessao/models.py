@@ -68,6 +68,7 @@ class Stage(models.TextChoices):
     ATO_EMITIDO = "ATO_EMITIDO", "Portaria assinada"
     PUBLICADO = "PUBLICADO", "Publicado"
     IMPLANTADO = "IMPLANTADO", "Implantado na folha"
+    REGISTRADO = "REGISTRADO", "Concedido — só Deliberação 260 (sem folha)"
     INDEFERIDO = "INDEFERIDO", "Indeferido"
     ANULADO = "ANULADO", "Anulado (julgamento TCE-RJ)"
     SOBRESTADO = "SOBRESTADO", "Sobrestado (pausado)"
@@ -81,6 +82,11 @@ PAUSABLE_STAGES = ["INSTRUCAO", "ENQUADRADO", "CALCULADO", "ANALISE_JURIDICA", "
 
 STAGE_ORDER = [Stage.INSTRUCAO, Stage.ENQUADRADO, Stage.CALCULADO, Stage.ANALISE_JURIDICA, Stage.CONTROLE_INTERNO,
                Stage.PRESIDENCIA, Stage.ATO_EMITIDO, Stage.PUBLICADO, Stage.IMPLANTADO]
+
+
+# Concessão concluída: implantada na folha do SIST ou registrada só para a Deliberação TCE-RJ 260 (processo já
+# concedido cujo benefício é pago por outro sistema). As duas seguem para o TCE (envio, julgamento, anulação).
+FINAL_STAGES = (Stage.IMPLANTADO, Stage.REGISTRADO)
 
 
 class TceResult(models.TextChoices):
@@ -125,6 +131,16 @@ class Concession(InstitutionScopedModel):
                  (4, "Outras")])
     cid = models.CharField("CID", max_length=10, blank=True)
     medical_report_date = models.DateField("data do laudo médico", null=True, blank=True)
+    # Deliberação TCE-RJ 260 (arquivos de importação do SIGFIS, leiaute 2014) — dados que não vêm do cadastro
+    tce_modality = models.CharField("modalidade no TCE-RJ (01–09)", max_length=2, blank=True,
+                                    help_text="Em branco = sugerida pelo sistema a partir da modalidade e dos proventos.")
+    ficto_ferias = models.JSONField("férias não gozadas contadas em dobro (antes de 16/12/1998)", default=list, blank=True)
+    ficto_licencas = models.JSONField("licenças-prêmio não gozadas contadas em dobro (antes de 16/12/1998)",
+                                      default=list, blank=True)
+    acumulacoes = models.JSONField("acumulações de cargo/proventos", default=list, blank=True)
+    # dados só da Deliberação 260 (FATIMA) que não têm lugar no cadastro: competência da última remuneração,
+    # "não há acumulação", último cargo (enquadramento), média informada pelo órgão de origem...
+    del260_extra = models.JSONField("dados complementares da Deliberação 260", default=dict, blank=True)
     # Análise e cálculo
     analysis = models.JSONField("enquadramento (fotografia da simulação)", default=dict, blank=True)
     calculation = models.JSONField("memória de cálculo", default=dict, blank=True)
@@ -285,6 +301,7 @@ class BenefitEventKind(models.TextChoices):
     RESTABELECIMENTO = "RESTABELECIMENTO", "Restabelecimento"
     CESSACAO = "CESSACAO", "Cessação"
     REVERSAO = "REVERSAO", "Reversão"
+    REAJUSTE = "REAJUSTE", "Reajuste (lei geral)"
 
 
 class BenefitEvent(InstitutionScopedModel):

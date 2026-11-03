@@ -57,6 +57,12 @@ class Institution(BaseModel):
         "código IBGE do ente", max_length=7, blank=True,
         help_text="7 dígitos. Usado na base de dados da avaliação atuarial (CO_IBGE).",
     )
+    sigfis_code = models.CharField(
+        "código SIGFIS da unidade gestora", max_length=4, blank=True,
+        help_text="Código do órgão jurisdicionado no SIGFIS do TCE-RJ que envia a Deliberação 260 (até 4 dígitos).")
+    uses_benefit_payroll = models.BooleanField(
+        "usa a folha de benefícios do SIST", default=True,
+        help_text="Desmarcado: processos já concedidos entram só para a Deliberação TCE-RJ 260 (Ficha FATIMA), sem folha.")
     life_purchase_enabled = models.BooleanField(
         "possui compra de vidas", default=False, editable=False,
         help_text="Alterado somente por services.set_life_purchase (exige justificativa).",

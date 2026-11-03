@@ -107,17 +107,23 @@ class PaymentBatchViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.
 
     module_code = "financeiro.pagamentos"
     serializer_class = PaymentBatchSerializer
-    queryset = PaymentBatch.objects.select_related("plan", "account__bank", "account__plan", "payroll_run__competence",
-                                                   "payroll_run__payroll_group", "approved_by").all()
-    filterset_fields = ["status", "plan", "payroll_run"]
+    queryset = PaymentBatch.objects.select_related("plan", "account__bank", "account__plan", "account__organ",
+                                                   "payroll_run__competence", "payroll_run__payroll_group",
+                                                   "active_run__organ", "approved_by").all()
+    filterset_fields = ["status", "plan", "payroll_run", "active_run"]
     action_permissions = {"create": "incluir", "approve": "aprovar", "cancel": "editar", "remittance": "visualizar",
                           "confirm": "aprovar", "items": "visualizar"}
 
     def create(self, request, *args, **kwargs):
         from apps.folha.models import PayrollRun
 
+        from apps.pessoal.models import ActiveRun
+
         inst = self.get_institution()
-        run = PayrollRun.objects.filter(institution=inst, pk=request.data.get("run")).first()
+        if request.data.get("active_run"):  # folha dos ativos
+            run = ActiveRun.objects.filter(institution=inst, pk=request.data.get("active_run")).first()
+        else:
+            run = PayrollRun.objects.filter(institution=inst, pk=request.data.get("run")).first()
         acc = TreasuryAccount.objects.filter(institution=inst, pk=request.data.get("account")).first()
         if run is None or acc is None:
             raise serializers.ValidationError("Escolha a folha e a conta pagadora.")

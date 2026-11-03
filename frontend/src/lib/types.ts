@@ -374,7 +374,7 @@ export type CtcRow = {
 
 // ---------------------------------------------------------------- Fase 4 — Concessão e benefícios
 export type ConcessionStage = "INSTRUCAO" | "ENQUADRADO" | "CALCULADO" | "ANALISE_JURIDICA" | "CONTROLE_INTERNO" | "PRESIDENCIA"
-  | "ATO_EMITIDO" | "PUBLICADO" | "IMPLANTADO" | "INDEFERIDO" | "ANULADO" | "SOBRESTADO" | "DESISTENCIA";
+  | "ATO_EMITIDO" | "PUBLICADO" | "IMPLANTADO" | "REGISTRADO" | "INDEFERIDO" | "ANULADO" | "SOBRESTADO" | "DESISTENCIA";
 
 export type ParcelRow = {
   id?: number; kind: "PROVENTO" | "REMUNERACAO"; name: string; legal_basis: string; correlation: string;
@@ -508,4 +508,5 @@ export type PayrollEntryFixed = {
   rubric_name: string; description: string; amount: string | null; percent: string | null; base: string; start: string;
   end: string | null; installments: number | null; paid_installments: number; consignee: string | null; consignee_name: string;
   contract: string; alimony_beneficiary: string | null; alimony_beneficiary_name: string; on_13: boolean; active: boolean; notes: string;
+  process: string | null; process_code: string;
 };

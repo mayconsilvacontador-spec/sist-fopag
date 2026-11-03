@@ -52,7 +52,7 @@ def _server_row(link, ctx, deps_count):
 
 
 def _links(ctx):
-    return (EmploymentLink.objects.filter(institution=ctx.institution, regime=Regime.ESTATUTARIO)
+    return (EmploymentLink.objects.filter(institution=ctx.institution, regime=Regime.ESTATUTARIO, link_type__lte=4)
             .select_related("person", "organ", "position", "life_purchase"))
 
 

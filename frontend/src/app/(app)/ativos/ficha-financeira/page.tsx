@@ -11,7 +11,7 @@ export default function FichaFinanceiraPage() {
   return (
     <RequirePermission module="ativos.ficha_financeira">
       <PageHeader title="Ficha financeira" description="Importe as fichas financeiras de todos os servidores (sistema anterior) e diga qual rubrica é a contribuição ao RPPS."
-        breadcrumb={[{ label: "Folha de Ativos" }, { label: "Ficha financeira" }]} />
+        breadcrumb={[{ label: "Departamento Pessoal" }, { label: "Ficha financeira" }]} />
       <Card className="mb-4">
         <CardContent className="p-4">
           <FichaImport onDone={() => mutate((k) => typeof k === "string" && k.startsWith("ativos/ficha-financeira/rubricas"))} />

@@ -20,7 +20,7 @@ class InstitutionSerializer(serializers.ModelSerializer):
             "id", "kind", "name", "short_name", "cnpj", "cnpj_formatado", "ente_name", "ente_cnpj",
             "address", "district", "city", "uf", "cep", "phone", "email", "website", "ibge_code",
             "life_purchase_enabled", "active", "created_at", "updated_at",
-            "has_coat_of_arms", "has_background", "background_intensity",
+            "has_coat_of_arms", "has_background", "background_intensity", "uses_benefit_payroll", "sigfis_code",
         ]
         read_only_fields = ["life_purchase_enabled", "active", "created_at", "updated_at"]
 

@@ -71,7 +71,7 @@ function Screen({ focus, area }: { focus?: Op; area?: "concessao" }) {
         description={focus ? `${OPS[focus].hint} Escolha o benefício na lista.`
           : area ? "Clique no benefício para suspender (ou restabelecer), cessar (óbito, fim da cota) ou reverter (retorno à atividade). Cada operação pede a sua senha e fica registrada."
             : "Aposentadorias e pensões implantadas — base da folha de benefícios."}
-        breadcrumb={[{ label: ops ? "Concessão de Benefícios" : "Folha de Benefícios" }, { label: title }]} />
+        breadcrumb={[{ label: ops ? "Concessão de Benefícios" : "Folha de Pagamento" }, { label: title }]} />
       <Tabs defaultValue="implantados">
         {!ops && (
           <TabsList className="mb-3">

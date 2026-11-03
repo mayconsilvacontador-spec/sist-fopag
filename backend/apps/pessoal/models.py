@@ -42,11 +42,30 @@ class RubricCalc(models.TextChoices):
     LANCAMENTO = "LANCAMENTO", "Lançamento (valor fixo ou % do vencimento)"
     FALTAS = "FALTAS", "Faltas (desconto pelos dias do histórico funcional)"
     CONTRIB_RPPS = "CONTRIB_RPPS", "Contribuição ao RPPS (calculada)"
+    CONTRIB_INSS = "CONTRIB_INSS", "Contribuição ao INSS — comissionados (calculada)"
     IRRF = "IRRF", "IRRF (calculado)"
+    DECIMO_TERCEIRO = "DECIMO_TERCEIRO", "13º salário — gratificação natalina (calculado)"
+    ADIANTAMENTO_13 = "ADIANTAMENTO_13", "Desconto do adiantamento do 13º já pago (calculado)"
+    CONTRIB_13 = "CONTRIB_13", "Contribuição previdenciária sobre o 13º (calculada)"
+    IRRF_13 = "IRRF_13", "IRRF sobre o 13º — tributação exclusiva (calculado)"
+    TERCO_FERIAS = "TERCO_FERIAS", "1/3 de férias (calculado pelas férias do histórico funcional)"
+    FERIAS_INDENIZADAS = "FERIAS_INDENIZADAS", "Férias não gozadas + 1/3 — indenização na rescisão (calculado)"
+
+
+class PercentBase(models.TextChoices):
+    VENCIMENTO = "VENCIMENTO", "Vencimento (proporcional aos dias)"
+    BASE_RPPS = "BASE_RPPS", "Base de contribuição ao RPPS"
+    PROVENTOS = "PROVENTOS", "Total de proventos"
+
+
+class Rounding(models.TextChoices):
+    ARREDONDAR = "ARREDONDAR", "Arredondar (0,005 sobe)"
+    TRUNCAR = "TRUNCAR", "Truncar (despreza a partir da 3ª casa)"
 
 
 AUTOMATIC = {RubricCalc.VENCIMENTO, RubricCalc.ADICIONAL_TEMPO, RubricCalc.FALTAS, RubricCalc.CONTRIB_RPPS,
-             RubricCalc.IRRF}
+             RubricCalc.CONTRIB_INSS, RubricCalc.IRRF, RubricCalc.DECIMO_TERCEIRO, RubricCalc.ADIANTAMENTO_13,
+             RubricCalc.CONTRIB_13, RubricCalc.IRRF_13, RubricCalc.TERCO_FERIAS, RubricCalc.FERIAS_INDENIZADAS}
 
 
 class ActiveRubric(InstitutionScopedModel):
@@ -56,11 +75,18 @@ class ActiveRubric(InstitutionScopedModel):
     calc = models.CharField("forma de cálculo", max_length=20, choices=RubricCalc.choices, default=RubricCalc.LANCAMENTO)
     inc_rpps = models.BooleanField("incide contribuição ao RPPS", default=True)
     inc_ir = models.BooleanField("incide IRRF", default=True)
+    inc_13 = models.BooleanField("entra na base do 13º e das férias", default=False,
+                                 help_text="Vantagens permanentes (vencimento, adicionais, gratificações incorporadas).")
     # adicional por tempo: percentual a cada N anos, com limite
     percent = models.DecimalField("percentual por período", max_digits=6, decimal_places=2, null=True, blank=True)
     period_years = models.PositiveSmallIntegerField("a cada (anos)", null=True, blank=True)
     max_percent = models.DecimalField("limite (%)", max_digits=6, decimal_places=2, null=True, blank=True)
     legal_basis = models.CharField("fundamentação", max_length=200, blank=True)
+    # regras para reproduzir o sistema de origem (migração): base do percentual, proporcionalidade e centavos
+    percent_base = models.CharField("percentual calculado sobre", max_length=12, choices=PercentBase.choices,
+                                    default=PercentBase.VENCIMENTO)
+    prorate = models.BooleanField("valor fixo proporcional aos dias trabalhados", default=False)
+    rounding = models.CharField("centavos", max_length=10, choices=Rounding.choices, default=Rounding.ARREDONDAR)
     active = models.BooleanField("ativa", default=True)
 
     class Meta:
@@ -85,6 +111,8 @@ class ActiveEntry(InstitutionScopedModel):
     installments = models.PositiveSmallIntegerField("parcelas", null=True, blank=True)
     paid_installments = models.PositiveSmallIntegerField("parcelas pagas", default=0)
     reference = models.CharField("referência / contrato", max_length=60, blank=True)
+    process = models.ForeignKey("protocolo.Process", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                verbose_name="processo do Protocolo (ato que autoriza)")
     notes = models.TextField("observações", blank=True)
     active = models.BooleanField("ativo", default=True)
 
@@ -98,9 +126,16 @@ class RunStatus(models.TextChoices):
     CALCULADA = "CALCULADA", "Calculada"
     CONFERIDA = "CONFERIDA", "Conferida"
     FECHADA = "FECHADA", "Fechada"
+    PAGA = "PAGA", "Paga"
 
 
 EDITABLE = {RunStatus.ABERTA, RunStatus.CALCULADA, RunStatus.CONFERIDA}
+
+
+class RunKind(models.TextChoices):
+    MENSAL = "MENSAL", "Mensal"
+    ADIANTAMENTO_13 = "ADIANTAMENTO_13", "Adiantamento do 13º"
+    DECIMO = "DECIMO", "13º salário"
 
 
 class ActiveRun(InstitutionScopedModel):
@@ -109,6 +144,8 @@ class ActiveRun(InstitutionScopedModel):
     organ = models.ForeignKey("cadastros.Organ", on_delete=models.PROTECT, related_name="+", verbose_name="órgão")
     year = models.PositiveSmallIntegerField("ano")
     month = models.PositiveSmallIntegerField("mês")
+    kind = models.CharField("tipo de folha", max_length=16, choices=RunKind.choices, default=RunKind.MENSAL)
+    percent = models.DecimalField("% do adiantamento", max_digits=5, decimal_places=2, null=True, blank=True)
     status = models.CharField("situação", max_length=10, choices=RunStatus.choices, default=RunStatus.ABERTA)
     totals = models.JSONField("totais", default=dict, blank=True)
     warnings = models.JSONField("avisos", default=list, blank=True)
@@ -120,15 +157,17 @@ class ActiveRun(InstitutionScopedModel):
                                   related_name="+")
     closed_at = models.DateTimeField(null=True, blank=True)
     close_effects = models.JSONField(default=dict, blank=True)
+    payment_date = models.DateField("paga em", null=True, blank=True)
 
     class Meta:
         db_table = "active_runs"
         ordering = ["-year", "-month", "organ__name"]
-        constraints = [models.UniqueConstraint(fields=["institution", "organ", "year", "month"],
-                                               name="uq_active_run")]
+        constraints = [models.UniqueConstraint(fields=["institution", "organ", "year", "month", "kind"],
+                                               name="uq_active_run_kind")]
 
     def __str__(self):
-        return f"Folha de ativos {self.month:02d}/{self.year} — {self.organ}"
+        kind = "" if self.kind == RunKind.MENSAL else f" ({self.get_kind_display()})"
+        return f"Folha de ativos {self.month:02d}/{self.year}{kind} — {self.organ}"
 
 
 class ActivePayslip(InstitutionScopedModel):

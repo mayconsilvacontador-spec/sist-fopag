@@ -14,8 +14,9 @@ def _display(field):
 
 
 class TreasuryAccountSerializer(ScopedSerializer):
-    scoped_fks = ("plan", "bank")
-    plan_code = serializers.CharField(source="plan.code", read_only=True)
+    scoped_fks = ("plan", "bank", "organ")
+    plan_code = serializers.CharField(source="plan.code", read_only=True, default="")
+    organ_name = serializers.CharField(source="organ.name", read_only=True, default="")
     bank_label = serializers.CharField(source="bank.__str__", read_only=True)
     purpose_display = _display("purpose")
     label = serializers.CharField(source="__str__", read_only=True)
@@ -23,6 +24,22 @@ class TreasuryAccountSerializer(ScopedSerializer):
     class Meta:
         model = TreasuryAccount
         exclude = ["institution", "updated_by"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        cur = self.instance
+        purpose = attrs.get("purpose", cur.purpose if cur else "PAGAMENTO")
+        plan = attrs.get("plan", cur.plan if cur else None)
+        organ = attrs.get("organ", cur.organ if cur else None)
+        if purpose == "FOLHA_ATIVOS":
+            if organ is None:
+                raise serializers.ValidationError({"organ": "Conta da folha dos ativos: escolha o órgão pagador."})
+            attrs["plan"] = None
+        else:
+            if plan is None:
+                raise serializers.ValidationError({"plan": "Escolha o plano da conta."})
+            attrs["organ"] = None
+        return attrs
 
 
 class PaymentItemSerializer(serializers.ModelSerializer):
@@ -37,15 +54,18 @@ class PaymentItemSerializer(serializers.ModelSerializer):
 
 class PaymentBatchSerializer(serializers.ModelSerializer):
     status_display = _display("status")
-    plan_code = serializers.CharField(source="plan.code", read_only=True)
+    plan_code = serializers.CharField(source="plan.code", read_only=True, default="")
     account_label = serializers.CharField(source="account.__str__", read_only=True)
-    run_label = serializers.CharField(source="payroll_run.__str__", read_only=True)
+    run_label = serializers.SerializerMethodField()
     approved_by_name = serializers.CharField(source="approved_by.full_name", read_only=True, default="")
     counts = serializers.SerializerMethodField()
 
     class Meta:
         model = PaymentBatch
         exclude = ["institution", "updated_by"]
+
+    def get_run_label(self, obj):
+        return str(obj.run) if obj.run else ""
 
     def get_counts(self, obj):
         from django.db.models import Count

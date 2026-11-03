@@ -45,24 +45,25 @@ export function AccountsPage() {
     <RegistryPage config={{
       module: "financeiro.bancos", endpoint: "financeiro/contas", title: "Contas bancárias da instituição", singular: "Conta",
       breadcrumb: "Gestão Financeira",
-      description: "Uma ou mais contas por plano. Pagamentos e receitas só usam conta do MESMO plano (segregação de massas). Os dados do convênio são usados no arquivo CNAB 240.",
+      description: "Uma ou mais contas por plano. Pagamentos e receitas só usam conta do MESMO plano (segregação de massas). A folha dos ativos é paga pela conta do PRÓPRIO órgão (finalidade “Pagamento da folha dos ativos”, sem plano). Os dados do convênio são usados no arquivo CNAB 240.",
       searchPlaceholder: "Conta",
       columns: [
-        { label: "Plano", render: (r) => <Badge variant="info">{String(r.plan_code)}</Badge> },
+        { label: "Plano / órgão", render: (r) => r.plan_code ? <Badge variant="info">{String(r.plan_code)}</Badge> : <Badge variant="neutral">{String(r.organ_name)}</Badge> },
         { label: "Banco", render: (r) => String(r.bank_label) },
         { label: "Agência / conta", render: (r) => <span className="font-mono text-xs">{`${r.branch}${r.branch_digit ? "-" + r.branch_digit : ""} / ${r.account}${r.account_digit ? "-" + r.account_digit : ""}`}</span> },
         { label: "Finalidade", render: (r) => String(r.purpose_display) },
         { label: "Convênio", render: (r) => String(r.agreement || "—") },
       ],
       fields: [
-        { name: "plan", label: "Plano", type: "ref", required: true, ref: { endpoint: "plans", label: (r) => `${r.code} — ${r.name}` } },
+        { name: "plan", label: "Plano (contas do RPPS)", type: "ref", ref: { endpoint: "plans", label: (r) => `${r.code} — ${r.name}` } },
+        { name: "organ", label: "Órgão pagador (só folha dos ativos)", type: "ref", ref: { endpoint: "organs", label: (r) => String(r.name) } },
         { name: "bank", label: "Banco", type: "ref", required: true, ref: { endpoint: "banks", label: (r) => `${r.code} - ${r.name}` } },
         { name: "branch", label: "Agência", type: "digits", maxLength: 5, required: true },
         { name: "branch_digit", label: "Dígito da agência", maxLength: 1 },
         { name: "account", label: "Conta", type: "digits", maxLength: 12, required: true },
         { name: "account_digit", label: "Dígito da conta", maxLength: 2 },
         { name: "purpose", label: "Finalidade", type: "select", required: true, options: [
-          { value: "PAGAMENTO", label: "Pagamento de benefícios" }, { value: "ARRECADACAO", label: "Arrecadação" },
+          { value: "PAGAMENTO", label: "Pagamento de benefícios" }, { value: "FOLHA_ATIVOS", label: "Pagamento da folha dos ativos (do órgão)" }, { value: "ARRECADACAO", label: "Arrecadação" },
           { value: "APLICACAO", label: "Aplicação financeira" }, { value: "OUTROS", label: "Outros" }] },
         { name: "description", label: "Descrição" },
         { name: "agreement", label: "Código do convênio (CNAB)", hint: "Fornecido pelo banco" },
@@ -97,11 +98,13 @@ function Payments() {
   const [open, setOpen] = useState<string | null>(null);
   const { data, error, isLoading, mutate } = useSWR<Paginated<Batch>>(`financeiro/lotes${qs({ page })}`, fetcher);
   const runs = useSWR<Paginated<PayrollRun>>(creating ? "folha/folhas?situacoes=FECHADA&page_size=50" : null, fetcher);
+  const activeRuns = useSWR<Paginated<{ id: string; year: number; month: number; organ_name: string; kind: string; kind_display: string }>>(
+    creating && can("ativos.folha", "visualizar") ? "ativos/folhas?situacao=FECHADA&page_size=50" : null, fetcher);
   const accounts = useAccounts();
   return (
     <>
       <PageHeader title="Pagamentos" breadcrumb={crumbs("Pagamentos")}
-        description="Lote de pagamento da folha fechada → aprovação → arquivo CNAB 240 → retorno do banco. Quando todos os líquidos forem pagos, a folha passa a PAGA automaticamente."
+        description="Lote de pagamento da folha fechada (benefícios ou ativos) → aprovação → arquivo CNAB 240 → retorno do banco. Quando todos os líquidos forem pagos, a folha passa a PAGA automaticamente."
         actions={can("financeiro.pagamentos", "incluir") && <Button onClick={() => setCreating(true)}><Plus /> Novo lote</Button>} />
       {error && <ErrorState error={error} />}
       <Card>
@@ -128,17 +131,22 @@ function Payments() {
       </Card>
       {creating && (
         <FormDialog title="Novo lote de pagamento" size="md" onClose={() => setCreating(false)}
-          description="Inclui os líquidos da folha que ainda não estão em lote (os rejeitados pelo banco voltam no próximo lote). Beneficiários sem conta ficam de fora."
+          description="Inclui os líquidos da folha que ainda não estão em lote (os rejeitados pelo banco voltam no próximo lote). Quem está sem conta fica de fora. Folha de benefícios: conta do mesmo plano; folha dos ativos: conta do próprio órgão."
           fields={[
             { name: "run", label: "Folha fechada", type: "select", required: true, wide: true,
-              options: (runs.data?.results ?? []).map((r) => ({ value: r.id, label: `${String(r.month).padStart(2, "0")}/${r.year} — ${r.folha} ${r.kind === "DECIMO" ? "(13º)" : ""}` })) },
+              options: [
+                ...(runs.data?.results ?? []).map((r) => ({ value: r.id, label: `${String(r.month).padStart(2, "0")}/${r.year} — ${r.folha} ${r.kind === "DECIMO" ? "(13º)" : ""}` })),
+                ...(activeRuns.data?.results ?? []).map((r) => ({ value: `A:${r.id}`, label: `${String(r.month).padStart(2, "0")}/${r.year} — Ativos · ${r.organ_name}${r.kind !== "MENSAL" ? ` (${r.kind_display})` : ""}` })),
+              ] },
             { name: "account", label: "Conta pagadora", type: "select", required: true, wide: true,
               options: (accounts.data?.results ?? []).map((a) => ({ value: a.id, label: `${a.label} — ${a.purpose_display}` })) },
             { name: "payment_date", label: "Data do crédito", type: "date", required: true },
           ]}
           submitLabel="Criar lote"
           submit={async (body) => {
-            const b = await api<Batch>("financeiro/lotes", { method: "POST", body });
+            const run = String(body.run ?? "");
+            const payload = run.startsWith("A:") ? { ...body, run: undefined, active_run: run.slice(2) } : body;
+            const b = await api<Batch>("financeiro/lotes", { method: "POST", body: payload });
             toast.success(`Lote ${b.number} criado: ${b.items_count} pagamento(s), ${formatCurrency(b.total)}.`);
             mutate();
             setOpen(b.id);

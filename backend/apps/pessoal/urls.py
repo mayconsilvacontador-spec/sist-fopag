@@ -8,5 +8,6 @@ router.register("ativos/rubricas", views.RubricViewSet, basename="active-rubric"
 router.register("ativos/lancamentos", views.EntryViewSet, basename="active-entry")
 router.register("ativos/folhas", views.RunViewSet, basename="active-run")
 router.register("ativos/ficha-financeira", views.FinancialRecordViewSet, basename="active-financial")
+router.register("ativos/migracao", views.MigrationViewSet, basename="active-migration")
 
 urlpatterns = router.urls

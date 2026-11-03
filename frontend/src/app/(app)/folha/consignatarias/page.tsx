@@ -6,7 +6,7 @@ export default function Page() {
   return (
     <RegistryPage
       config={{
-        module: "folha.consignacoes", endpoint: "folha/consignatarias", title: "Consignatárias", singular: "Consignatária", breadcrumb: "Folha de Benefícios",
+        module: "folha.consignacoes", endpoint: "folha/consignatarias", title: "Consignatárias", singular: "Consignatária", breadcrumb: "Folha de Pagamento",
         description: "Bancos, sindicatos e associações autorizados a descontar em folha.",
         searchPlaceholder: "Nome ou CNPJ",
         columns: [

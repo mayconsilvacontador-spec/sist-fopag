@@ -22,6 +22,7 @@ import { api, fetcher, qs, type Paginated } from "@/lib/api";
 import { formatCPF, formatCurrency, formatDateTime, formatInt } from "@/lib/format";
 import type { PayrollEntryRow, PayrollRun } from "@/lib/types";
 
+import { LegacyComparison } from "./conferencia-anterior";
 import { PayslipDialog } from "./payslip";
 import { RUN_VARIANT } from "./runs";
 
@@ -92,7 +93,7 @@ function Detail({ id }: { id: string }) {
           {run.checked_by_name && <> · conferida por {run.checked_by_name}</>}
           {run.closed_by_name && <> · fechada por {run.closed_by_name}</>}
           {run.payment_date && <> · paga em {new Date(run.payment_date + "T12:00").toLocaleDateString("pt-BR")}</>}</>}
-        breadcrumb={[{ label: "Folha de Benefícios" }, { label: "Folha Mensal", href: "/folha/folha-mensal" }, { label: title }]}
+        breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: "Folha Mensal", href: "/folha/folha-mensal" }, { label: title }]}
         actions={
           <div className="flex flex-wrap gap-2">
             {editable && calcPerm && (
@@ -140,11 +141,13 @@ function Detail({ id }: { id: string }) {
             <TabsTrigger value="conferencia">Conferência</TabsTrigger>
             <TabsTrigger value="resumo">Resumo por rubrica</TabsTrigger>
             <TabsTrigger value="credito">Relação de crédito</TabsTrigger>
+            <TabsTrigger value="anterior">Conferência com o sistema anterior</TabsTrigger>
           </TabsList>
           <TabsContent value="contracheques" className="pt-0"><Entries run={run} /></TabsContent>
           <TabsContent value="conferencia" className="pt-0"><Comparison run={run} /></TabsContent>
           <TabsContent value="resumo" className="pt-0"><Summary run={run} /></TabsContent>
           <TabsContent value="credito" className="pt-0"><Credit run={run} /></TabsContent>
+          <TabsContent value="anterior" className="pt-0"><LegacyComparison run={run} /></TabsContent>
         </Tabs>
       )}
 

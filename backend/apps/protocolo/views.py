@@ -226,7 +226,7 @@ class ProcessViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Retri
         from apps.people.services import ALLOWED_CONTENT_TYPES, MAX_DOCUMENT_BYTES
 
         if upload.size > MAX_DOCUMENT_BYTES or getattr(upload, "content_type", "") not in ALLOWED_CONTENT_TYPES:
-            raise BusinessRuleError("Envie PDF, JPG ou PNG de até 10 MB.")
+            raise BusinessRuleError("Envie PDF, JPG ou PNG de até 100 MB.")
         content = upload.read()
         sha = hashlib.sha256(content).hexdigest()
         upload.seek(0)

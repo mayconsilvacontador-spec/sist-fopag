@@ -9,7 +9,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { toast } from "sonner";
 import {
-  AlertTriangle, Check, CheckCheck, CircleCheck, Eye, EyeOff, FileSearch, FileUp, KeyRound, Loader2, PlugZap,
+  AlertTriangle, Check, CheckCheck, CircleCheck, Eraser, Eye, EyeOff, FileSearch, FileUp, KeyRound, Loader2, PlugZap,
   RotateCcw, Sparkles, Trash2, Undo2, XCircle,
 } from "lucide-react";
 
@@ -35,14 +35,34 @@ type Settings = {
   ciencia_privacidade: boolean; ultimo_teste: string | null; resultado_teste: string; pode_configurar: boolean;
 };
 type Progress = { total: number; lidos: number; erros: number; situacao: string; tokens_entrada: number; tokens_saida: number; custo_estimado_usd: number; motor: string; paginas: number; paginas_lidas: number };
-type Job = { id: string; title: string; engine: string; status: string; status_display: string; person: string | null; person_name: string; created_at: string; created_by_name: string; applied_at: string | null; andamento: Progress; concession: string | null };
-type Field = { id: string; chave: string; rotulo: string; valor: string; original: string; pagina: number; trecho: string; confianca: "alta" | "media" | "baixa"; confirmado: boolean; ignorado: boolean; caixa?: number[] | null };
+type Job = { id: string; title: string; engine: string; status: string; status_display: string; person: string | null; person_name: string; created_at: string; created_by_name: string; applied_at: string | null; andamento: Progress; concession: string | null; archived?: boolean;
+  finalidade: "TCE_FOLHA" | "TCE" | "FOLHA"; usa_folha: boolean };
+type Field = { id: string; chave: string; rotulo: string; valor: string; original: string; pagina: number; trecho: string; confianca: "alta" | "media" | "baixa"; confirmado: boolean; ignorado: boolean; caixa?: number[] | null; motivo?: string; manual?: boolean };
 type Row = { periodo: string; bruto: number | null; faltas: number | null; licencas: number | null; suspensoes: number | null; outras: number | null; liquido: number | null; pagina: number; corrigido?: boolean; suspeito?: boolean };
 type Rub = { codigo: string; descricao: string; referencia: string; valor: string; natureza: string; pagina: number };
-type Doc = { id: string; tipo: string; tipo_display: string; titulo: string; pagina_inicial: number; pagina_final: number; legibilidade: string; observacoes: string; campos: Field[]; frequencia: Row[]; rubricas: Rub[] };
+type Doc = { id: string; tipo: string; tipo_display: string; titulo: string; pagina_inicial: number; pagina_final: number; legibilidade: string; observacoes: string; campos: Field[]; frequencia: Row[]; rubricas: Rub[]; uso?: "atividade"; uso_motivo?: string; manual?: boolean };
 type FileRow = { id: string; nome: string; situacao: "PENDENTE" | "LIDO" | "ERRO"; erro: string; documentos: Doc[]; paginas: number; paginas_lidas: number };
 type Check = { nivel: "erro" | "aviso" | "ok"; titulo: string; detalhe: string; refs: { arquivo: string; arquivo_id: string; documento: string; pagina: number; campo: string | null }[] };
-type JobDetail = Job & { arquivos: FileRow[]; conferencias: Check[]; aplicado: Record<string, string[]> };
+type Coverage = {
+  itens: { grupo: string; campo: string; situacao: "confirmado" | "identificado" | "nao_localizado"; chave?: string; tipo?: string }[];
+  total: number; confirmados: number; identificados: number; nao_localizados: number;
+};
+type JobDetail = Job & { arquivos: FileRow[]; conferencias: Check[]; aplicado: Record<string, string[]>; deliberacao260?: Coverage };
+
+/** Datas na tela em dd/mm/aaaa (competência mm/aaaa); por dentro o sistema guarda aaaa-mm-dd / aaaa-mm. */
+export function toBr(v: string): string {
+  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v ?? "");
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  m = /^(\d{4})-(\d{2})$/.exec(v ?? "");
+  return m ? `${m[2]}/${m[1]}` : v;
+}
+export function toIso(v: string): string {
+  const t = (v ?? "").trim();
+  let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(t);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  m = /^(\d{1,2})\/(\d{4})$/.exec(t);
+  return m ? `${m[2]}-${m[1].padStart(2, "0")}` : t;
+}
 
 const CONF: Record<string, "success" | "warning" | "critical"> = { alta: "success", media: "warning", baixa: "critical" };
 const usd = (v: number) => `US$ ${v.toFixed(2)}`;
@@ -57,8 +77,30 @@ function Reading() {
   const router = useRouter();
   const sel = useSearchParams().get("l");
   const settings = useSWR<Settings>("leitura/configuracao", fetcher);
-  const jobs = useSWR<Paginated<Job>>("leitura/leituras?page_size=50", fetcher);
+  const [antigas, setAntigas] = useState(false);
+  const jobs = useSWR<Paginated<Job>>(`leitura/leituras?page_size=50${antigas ? "&arquivadas=1" : ""}`, fetcher);
   const [showConfig, setShowConfig] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
+  const clear = async () => {
+    const list = jobs.data?.results.filter((j) => !j.archived) ?? [];
+    const abertas = list.filter((j) => j.status === "LENDO" || j.status === "CONFERENCIA").length;
+    if (!list.length) { toast.info("A lista já está limpa."); return; }
+    if (!window.confirm(`Limpar a lista de leituras?\n\n${list.length} leitura(s) sairão da lista` +
+      (abertas ? `; ${abertas} ainda em conferência será(ão) DESCARTADA(S) — o que não foi aplicado não vai para o cadastro` : "") +
+      ".\nNada é apagado: os PDFs ficam guardados e podem ser vistos em \"Mostrar antigas\".")) return;
+    setCleaning(true);
+    try {
+      const r = await api<{ arquivadas: number; descartadas: number }>("leitura/leituras/limpar", { method: "POST" });
+      toast.success(`Lista limpa: ${r.arquivadas} leitura(s) arquivada(s)${r.descartadas ? `, ${r.descartadas} descartada(s)` : ""}. Pode enviar os PDFs do próximo servidor.`);
+      router.replace("?");
+      setAntigas(false);
+      jobs.mutate();
+    } catch (err) {
+      toast.error((err as Error).message);
+    } finally {
+      setCleaning(false);
+    }
+  };
   const open = (id: string) => router.replace(`?l=${id}`);
   const s = settings.data;
   return (
@@ -75,7 +117,19 @@ function Reading() {
         <div className="space-y-4 xl:col-span-3">
           {s?.pronto && can("concessao.leitura", "incluir") && <NewJob onCreated={(id) => { jobs.mutate(); open(id); }} />}
           <Card>
-            <CardHeader><CardTitle>Leituras</CardTitle></CardHeader>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+              <CardTitle>Leituras</CardTitle>
+              <div className="flex items-center gap-1">
+                <Button size="sm" variant="ghost" className="h-7 text-2xs" onClick={() => setAntigas((v) => !v)}>
+                  {antigas ? "Ocultar antigas" : "Mostrar antigas"}
+                </Button>
+                {can("concessao.leitura", "editar") && (
+                  <Button size="sm" variant="outline" className="h-7 text-xs" onClick={clear} disabled={cleaning || !jobs.data?.results.some((j) => !j.archived)}>
+                    {cleaning ? <Loader2 className="animate-spin" /> : <Eraser />} Limpar leituras
+                  </Button>
+                )}
+              </div>
+            </CardHeader>
             <div className="divide-y">
               {jobs.data?.results.map((j) => (
                 <button key={j.id} type="button" onClick={() => open(j.id)} className={cn("block w-full px-4 py-2.5 text-left hover:bg-muted/50", sel === j.id && "bg-primary-soft")}>
@@ -85,9 +139,10 @@ function Reading() {
                     {j.andamento.lidos}/{j.andamento.total} arquivo(s) · {formatDateTime(j.created_at)}
                   </div>
                   {j.person_name && <div className="text-2xs">{j.person_name}</div>}
+                  {j.archived && <div className="text-2xs text-muted-foreground">arquivada</div>}
                 </button>
               ))}
-              {jobs.data?.results.length === 0 && <div className="px-4 py-6 text-center text-xs text-muted-foreground">Nenhuma leitura ainda.</div>}
+              {jobs.data?.results.length === 0 && <div className="px-4 py-6 text-center text-xs text-muted-foreground">Nenhuma leitura na lista. Envie os PDFs do servidor acima.</div>}
             </div>
           </Card>
         </div>
@@ -172,7 +227,7 @@ function SettingsCard({ s, onSaved }: { s: Settings; onSaved: () => void }) {
 }
 
 // ------------------------------------------------------------------ nova leitura
-function NewJob({ onCreated }: { onCreated: (id: string) => void }) {
+export function NewJob({ onCreated }: { onCreated: (id: string) => void }) {
   const [title, setTitle] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -215,11 +270,127 @@ function NewJob({ onCreated }: { onCreated: (id: string) => void }) {
 }
 
 // ------------------------------------------------------------------ leitura: andamento, conferência e aplicação
-function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
+/** Preparação para a Deliberação 260: o que a leitura já encontrou, conferiu ou não localizou. */
+function CoverageCard({ c, job, editable, onChanged }: { c: Coverage; job: JobDetail; editable: boolean; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [mark, setMark] = useState<Coverage["itens"][number] | null>(null);
+  const groups = Array.from(new Set(c.itens.map((i) => i.grupo)));
+  const pct = Math.round((100 * (c.confirmados + c.identificados)) / Math.max(1, c.total));
+  const tone = { confirmado: "border-success-border bg-success-soft text-success", identificado: "border-warning bg-warning-soft/60",
+    nao_localizado: "border-dashed bg-muted/40 text-muted-foreground" } as const;
+  const label = { confirmado: "conferido", identificado: "a conferir", nao_localizado: "não localizado" } as const;
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+        <CardTitle>Preparação para a Deliberação 260</CardTitle>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <Badge variant="success">{c.confirmados} conferido(s)</Badge>
+          <Badge variant="warning">{c.identificados} a conferir</Badge>
+          <Badge variant="neutral">{c.nao_localizados} não localizado(s)</Badge>
+          <Button size="sm" variant="ghost" className="h-7" onClick={() => setOpen((v) => !v)}>{open ? "Resumir" : "Ver campos"}</Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2 text-xs">
+        <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-success" style={{ width: `${pct}%` }} /></div>
+        <p className="text-muted-foreground">{pct}% dos dados exigidos já encontrados no processo. Os não localizados podem estar em documento que não
+          veio no PDF, ou ser completados depois na concessão (quadro “Deliberação 260 — arquivos do SIGFIS”).</p>
+        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {groups.map((g) => {
+            const its = c.itens.filter((i) => i.grupo === g);
+            const miss = its.filter((i) => i.situacao === "nao_localizado").length;
+            return (
+              <div key={g} className="rounded-md border p-2">
+                <div className="flex items-center justify-between font-semibold"><span>{g}</span>
+                  <span className={miss ? "text-muted-foreground" : "text-success"}>{miss ? `${its.length - miss}/${its.length}` : "completo"}</span></div>
+                {(open || miss > 0) && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {its.filter((i) => open || i.situacao === "nao_localizado").map((i) => (
+                      editable && i.situacao === "nao_localizado"
+                        ? <button key={i.campo} type="button" className={cn("rounded border px-1.5 py-0.5 hover:border-primary hover:text-primary", tone[i.situacao], mark?.campo === i.campo && "border-primary text-primary")}
+                            title="Não localizado: clique para informar a página e o valor" onClick={() => setMark(i)}>{i.campo} ✎</button>
+                        : <span key={i.campo} className={cn("rounded border px-1.5 py-0.5", tone[i.situacao])} title={label[i.situacao]}>{i.campo}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {editable && c.nao_localizados > 0 && !mark && <p className="text-muted-foreground">Clique num item <b>não localizado</b> (✎) para apontar a página do processo onde ele está e digitar o valor.</p>}
+        {mark && <ManualForm item={mark} job={job} onClose={() => setMark(null)} onDone={() => { setMark(null); onChanged(); }} />}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Dado/documento não localizado pela leitura: a equipe aponta a página (e digita o valor). Entra como conferido. */
+function ManualForm({ item, job, onClose, onDone }: { item: Coverage["itens"][number]; job: JobDetail; onClose: () => void; onDone: () => void }) {
+  const files = job.arquivos.filter((f) => f.situacao === "LIDO");
+  const [file, setFile] = useState(files[0]?.id ?? "");
+  const [page, setPage] = useState("");
+  const [end, setEnd] = useState("");
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const isDoc = Boolean(item.tipo);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api(`leitura/leituras/${job.id}/manual`, { method: "POST", body: isDoc
+        ? { arquivo: file, tipo: item.tipo, pagina: page, pagina_final: end || page }
+        : { arquivo: file, chave: item.chave, pagina: page, valor: toIso(value) } });
+      toast.success(isDoc ? "Páginas marcadas." : "Dado informado.");
+      onDone();
+    } catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="space-y-2 rounded-md border border-primary/40 bg-muted/30 p-2">
+      <div className="font-semibold">{item.campo} — {isDoc ? "marcar as páginas onde está o documento" : "informar onde está e o valor"}</div>
+      <div className="flex flex-wrap items-end gap-2">
+        {files.length > 1 && (
+          <FormField label="Arquivo"><Select className="h-8 text-xs" value={file} onChange={(e) => setFile(e.target.value)}>
+            {files.map((f) => <option key={f.id} value={f.id}>{f.nome}</option>)}</Select></FormField>)}
+        <FormField label={isDoc ? "Da página" : "Página"}><Input className="h-8 w-20 text-xs" inputMode="numeric" value={page} onChange={(e) => setPage(e.target.value.replace(/\D/g, ""))} /></FormField>
+        {isDoc
+          ? <FormField label="Até a página"><Input className="h-8 w-20 text-xs" inputMode="numeric" value={end} placeholder={page} onChange={(e) => setEnd(e.target.value.replace(/\D/g, ""))} /></FormField>
+          : <FormField label="Valor (como está no documento)"><Input className="h-8 w-64 text-xs" value={value} onChange={(e) => setValue(e.target.value)}
+              placeholder={item.chave?.includes("data") ? "dd/mm/aaaa" : ""} /></FormField>}
+        <Button size="sm" disabled={busy || !page || (!isDoc && !value.trim())} onClick={save}>{busy ? <Loader2 className="animate-spin" /> : <Check />} Gravar</Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>Cancelar</Button>
+      </div>
+    </div>
+  );
+}
+
+/** Finalidade do processo: entra também na folha do SIST ou serve só para a Deliberação TCE-RJ 260. */
+function PurposeBar({ job, canEdit, onChange }: { job: Job; canEdit: boolean; onChange: (v: "TCE_FOLHA" | "TCE" | "FOLHA") => void }) {
+  const tce = job.finalidade === "TCE";
+  return (
+    <div className={cn("mt-1 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2", tce ? "border-info-border bg-info-soft" : "bg-muted/30")}>
+      <span className="font-semibold text-foreground">Finalidade:</span>
+      {job.usa_folha ? (
+        <div className="flex flex-wrap gap-1">
+          {([["TCE_FOLHA", "Deliberação 260 + folha"], ["TCE", "Só Deliberação 260"], ["FOLHA", "Só folha"]] as const).map(([v, l]) => (
+            <Button key={v} size="sm" variant={job.finalidade === v ? "default" : "outline"} className="h-7 text-xs"
+              disabled={!canEdit || job.finalidade === v} onClick={() => onChange(v)}>{l}</Button>
+          ))}
+        </div>
+      ) : <b>Só Deliberação 260</b>}
+      <span className="text-muted-foreground">
+        {tce ? "— os dados geram a Ficha FATIMA e o SalContr.txt; o benefício NÃO entra na folha do SIST (é pago por outro sistema)."
+          : job.finalidade === "FOLHA" ? "— só os dados para implantar e pagar o benefício na folha do SIST; nada da Deliberação 260 é exigido."
+            : "— os dados geram a Deliberação 260 e o benefício passa a ser pago pela folha do SIST."}
+        {job.concession && " Já implantado: para mudar, use a tela da concessão."}
+      </span>
+    </div>
+  );
+}
+
+export function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
   const { can } = useSession();
   const { data, error, mutate } = useSWR<JobDetail>(`leitura/leituras/${id}`, fetcher);
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const [reading, setReading] = useState(false);
+  const [mode, setMode] = useState<"topico" | "documento">("topico");
   const running = useRef(false);
 
   const runQueue = useCallback(async () => {
@@ -267,9 +438,13 @@ function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
               {reading && <span className="flex items-center gap-1 text-primary"><Loader2 className="h-3 w-3 animate-spin" /> lendo… {p.motor === "LOCAL" ? "(cada folha digitalizada leva de 10 a 40 s)" : "(cada arquivo leva de 20 s a 2 min)"}</span>}
             </div>
             {data.status === "LENDO" && !reading && <Button size="sm" onClick={runQueue}><RotateCcw /> Continuar leitura</Button>}
+            <PurposeBar job={data} canEdit={can("concessao.leitura", "editar") && !data.concession && data.status !== "DESCARTADO"}
+              onChange={(v) => act("finalidade", { finalidade: v })} />
           </CardContent>
         </Card>
 
+        {data.deliberacao260 && data.status !== "LENDO" && data.finalidade !== "FOLHA" &&
+          <CoverageCard c={data.deliberacao260} job={data} editable={editable} onChanged={() => mutate()} />}
         {data.conferencias.length > 0 && (
           <Card>
             <CardHeader><CardTitle>Conferências automáticas</CardTitle>
@@ -290,6 +465,18 @@ function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
 
         {(data.status === "LENDO" || data.status === "CONFERENCIA") && <OrganizeCard job={data} onChanged={() => { mutate(); onChanged(); }} />}
 
+        <Card>
+          <CardHeader className="flex-wrap gap-2">
+            <CardTitle>Dados lidos</CardTitle>
+            <div className="flex rounded-md border p-0.5 text-xs">
+              {([["topico", "Por tópico"], ["documento", "Por documento"]] as const).map(([v, l]) => (
+                <button key={v} type="button" onClick={() => setMode(v)}
+                  className={cn("rounded px-2.5 py-1", mode === v ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground")}>{l}</button>))}
+            </div>
+          </CardHeader>
+          {mode === "topico" && <TopicView job={data} editable={editable} onPage={showPage} onChanged={() => mutate()} />}
+        </Card>
+
         {data.arquivos.map((f) => (
           <Card key={f.id}>
             <CardHeader className="flex-wrap gap-2">
@@ -304,7 +491,8 @@ function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
               </div>
             </CardHeader>
             {f.erro && <CardContent className="pb-2 text-xs text-critical">{f.erro}</CardContent>}
-            {f.documentos.map((d) => <DocBlock key={d.id} job={id} file={f.id} d={d} editable={editable} onPage={showPage} onChanged={() => mutate()} />)}
+            {mode === "documento" && f.documentos.map((d) => <DocBlock key={d.id} job={id} file={f.id} d={d} editable={editable} onPage={showPage} onChanged={() => mutate()} />)}
+            {mode === "topico" && f.documentos.length > 0 && <CardContent className="pb-3 text-2xs text-muted-foreground">{f.documentos.length} documento(s) reconhecido(s) — os dados estão organizados por tópico acima.</CardContent>}
           </Card>
         ))}
 
@@ -313,17 +501,17 @@ function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
         {data.status === "APLICADO" && data.person && <ImplantCard job={data} onChanged={() => { mutate(); onChanged(); }} />}
       </div>
       {viewer && (
-        <Card className="2xl:sticky 2xl:top-2 2xl:self-start">
+        <Card className="2xl:sticky 2xl:top-[calc(var(--topbar-height)+3.5rem)] 2xl:self-start">
           <CardHeader><CardTitle>Documento — página {viewer.page}</CardTitle><Button size="sm" variant="ghost" onClick={() => setViewer(null)}>Fechar</Button></CardHeader>
           {viewer.caixa ? (
-            <div className="max-h-[80vh] overflow-auto border-t">
+            <div className="max-h-[calc(100vh-12rem)] overflow-auto border-t">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img alt="Trecho do documento com o dado destacado" className="w-full"
                 src={`/api/backend/leitura/leituras/${id}/arquivo/${viewer.file}/pagina/${viewer.page}?caixa=${viewer.caixa.map((v) => v.toFixed(1)).join(",")}`} />
               <div className="p-2 text-2xs text-muted-foreground">O retângulo vermelho mostra de onde o dado foi lido. <button type="button" className="text-primary underline" onClick={() => setViewer({ ...viewer, caixa: null })}>Ver a página inteira</button></div>
             </div>
           ) : (
-            <iframe key={`${viewer.file}-${viewer.page}`} title="Documento" className="h-[80vh] w-full border-t"
+            <iframe key={`${viewer.file}-${viewer.page}`} title="Documento" className="h-[calc(100vh-12rem)] w-full border-t"
               src={`/api/backend/leitura/leituras/${id}/arquivo/${viewer.file}#page=${viewer.page}&zoom=page-width`} />
           )}
         </Card>
@@ -333,56 +521,177 @@ function JobView({ id, onChanged }: { id: string; onChanged: () => void }) {
 }
 
 function DocBlock({ job, file, d, editable, onPage, onChanged }: { job: string; file: string; d: Doc; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void }) {
+  const [show, setShow] = useState(d.uso !== "atividade");
   return (
     <div className="border-t">
       <div className="flex flex-wrap items-center gap-2 bg-muted/40 px-4 py-1.5 text-xs">
         <b>{d.tipo_display}</b><span className="text-muted-foreground">{d.titulo}</span>
         <button type="button" className="text-primary underline" onClick={() => onPage(file, d.pagina_inicial)}>p. {d.pagina_inicial}{d.pagina_final > d.pagina_inicial ? `–${d.pagina_final}` : ""}</button>
         {d.legibilidade !== "boa" && <Badge variant="warning">legibilidade {d.legibilidade}</Badge>}
+        {d.uso === "atividade" && <Badge variant="neutral">época de atividade — só documento</Badge>}
+        {d.manual && <Badge variant="info">marcado pela equipe</Badge>}
       </div>
       {d.observacoes && <div className="px-4 py-1 text-2xs text-muted-foreground">{d.observacoes}</div>}
-      {d.campos.length > 0 && (
+      {d.uso === "atividade" && (
+        <div className="flex flex-wrap items-center gap-2 bg-muted/30 px-4 py-1.5 text-2xs text-muted-foreground">
+          <span>{d.uso_motivo}</span>
+          <button type="button" className="text-primary underline" onClick={() => setShow((v) => !v)}>{show ? "esconder os dados" : "ver os dados lidos"}</button>
+        </div>)}
+      {show && d.campos.length > 0 && (
         <Table>
           <TableHeader><TableRow><TableHead className="w-1/4">Dado</TableHead><TableHead>Valor lido</TableHead><TableHead className="w-16">Pág.</TableHead><TableHead className="w-20">Confiança</TableHead><TableHead className="w-28" /></TableRow></TableHeader>
           <TableBody>{d.campos.map((c) => <FieldRow key={c.id} job={job} file={file} c={c} editable={editable} onPage={onPage} onChanged={onChanged} />)}</TableBody>
         </Table>
       )}
-      {d.frequencia.length > 0 && (
-        <div className="px-4 py-2">
-          <div className="mb-1 text-2xs font-semibold uppercase text-muted-foreground">Frequência lida da certidão{editable ? " — corrija as células que não baterem com a página (clique no ano para ver)" : ""}</div>
-          <Table>
-            <TableHeader><TableRow><TableHead>Período</TableHead><TableHead className="text-right">Bruto</TableHead><TableHead className="text-right">Faltas</TableHead><TableHead className="text-right">Licenças</TableHead><TableHead className="text-right">Susp.</TableHead><TableHead className="text-right">Outras</TableHead><TableHead className="text-right">Líquido</TableHead></TableRow></TableHeader>
-            <TableBody>{d.frequencia.map((r, i) => (
-              <TableRow key={i} className={cn(r.corrigido && "bg-success-soft/40", r.suspeito && !r.corrigido && "bg-warning-soft")}
-                title={r.suspeito && !r.corrigido ? "Leitura duvidosa: o sistema ajustou pelo valor mais provável. Confira com a página." : undefined}>
-                <TableCell><button type="button" className="text-primary underline" onClick={() => onPage(file, r.pagina)}>{r.periodo}</button>
-                  {r.suspeito && !r.corrigido && editable && <ConfirmRow job={job} doc={d.id} index={i} value={r.liquido} onChanged={onChanged} />}</TableCell>
-                {(["bruto", "faltas", "licencas", "suspensoes", "outras", "liquido"] as const).map((k) => (
-                  <TableCell key={k} className="text-right tabular">{editable
-                    ? <CellInput job={job} doc={d.id} index={i} column={k} value={r[k]} onChanged={onChanged} />
-                    : (r[k] ?? "—")}</TableCell>))}</TableRow>))}
-              <TableRow><TableCell className="font-semibold">Soma</TableCell>{(["bruto", "faltas", "licencas", "suspensoes", "outras", "liquido"] as const).map((k) => <TableCell key={k} className="text-right font-semibold tabular">{d.frequencia.reduce((s, r) => s + (r[k] ?? 0), 0)}</TableCell>)}</TableRow>
-            </TableBody>
-          </Table>
-        </div>
-      )}
-      {d.rubricas.length > 0 && (
-        <div className="px-4 py-2">
-          <div className="mb-1 text-2xs font-semibold uppercase text-muted-foreground">Rubricas</div>
-          <Table>
-            <TableHeader><TableRow><TableHead>Código</TableHead><TableHead>Descrição</TableHead><TableHead>Ref.</TableHead><TableHead>Natureza</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
-            <TableBody>{d.rubricas.map((r, i) => (
-              <TableRow key={i}><TableCell>{r.codigo}</TableCell><TableCell>{r.descricao}</TableCell><TableCell>{r.referencia}</TableCell><TableCell>{r.natureza}</TableCell><TableCell className="text-right tabular">{r.valor}</TableCell></TableRow>))}</TableBody>
-          </Table>
-        </div>
-      )}
+      {d.frequencia.length > 0 && <FreqTable job={job} file={file} d={d} editable={editable} onPage={onPage} onChanged={onChanged} />}
+      {show && d.rubricas.length > 0 && <RubTable d={d} />}
+    </div>
+  );
+}
+
+function FreqTable({ job, file, d, editable, onPage, onChanged }: { job: string; file: string; d: Doc; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void }) {
+  return (
+    <div className="px-4 py-2">
+      <div className="mb-1 text-2xs font-semibold uppercase text-muted-foreground">Frequência lida da certidão{editable ? " — corrija as células que não baterem com a página (clique no ano para ver)" : ""}</div>
+      <Table>
+        <TableHeader><TableRow><TableHead>Período</TableHead><TableHead className="text-right">Bruto</TableHead><TableHead className="text-right">Faltas</TableHead><TableHead className="text-right">Licenças</TableHead><TableHead className="text-right">Susp.</TableHead><TableHead className="text-right">Outras</TableHead><TableHead className="text-right">Líquido</TableHead></TableRow></TableHeader>
+        <TableBody>{d.frequencia.map((r, i) => (
+          <TableRow key={i} className={cn(r.corrigido && "bg-success-soft/40", r.suspeito && !r.corrigido && "bg-warning-soft")}
+            title={r.suspeito && !r.corrigido ? "Leitura duvidosa: o sistema ajustou pelo valor mais provável. Confira com a página." : undefined}>
+            <TableCell><button type="button" className="text-primary underline" onClick={() => onPage(file, r.pagina)}>{r.periodo}</button>
+              {r.suspeito && !r.corrigido && editable && <ConfirmRow job={job} doc={d.id} index={i} value={r.bruto} onChanged={onChanged} />}</TableCell>
+            {(["bruto", "faltas", "licencas", "suspensoes", "outras", "liquido"] as const).map((k) => (
+              <TableCell key={k} className="text-right tabular">{editable
+                ? <CellInput job={job} doc={d.id} index={i} column={k} value={r[k]} onChanged={onChanged} />
+                : (r[k] ?? "—")}</TableCell>))}</TableRow>))}
+          <TableRow><TableCell className="font-semibold">Soma</TableCell>{(["bruto", "faltas", "licencas", "suspensoes", "outras", "liquido"] as const).map((k) => <TableCell key={k} className="text-right font-semibold tabular">{d.frequencia.reduce((s, r) => s + (r[k] ?? 0), 0)}</TableCell>)}</TableRow>
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function RubTable({ d }: { d: Doc }) {
+  return (
+    <div className="px-4 py-2">
+      <div className="mb-1 text-2xs font-semibold uppercase text-muted-foreground">Rubricas — {d.tipo_display} p. {d.pagina_inicial}</div>
+      <Table>
+        <TableHeader><TableRow><TableHead>Código</TableHead><TableHead>Descrição</TableHead><TableHead>Natureza</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
+        <TableBody>{d.rubricas.map((r, i) => (
+          <TableRow key={i}><TableCell>{r.codigo}</TableCell><TableCell>{r.descricao}</TableCell><TableCell>{r.natureza}</TableCell><TableCell className="text-right tabular">{r.valor}</TableCell></TableRow>))}</TableBody>
+      </Table>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ conferência POR TÓPICO (os passos da Deliberação 260)
+type Item = { file: string; d: Doc; c: Field };
+const TOPICS: { n: number; t: string; hint: string }[] = [
+  { n: 1, t: "Informações iniciais", hint: "Identificação do servidor, cargo, vínculo e dados do processo" },
+  { n: 2, t: "Tempo de contribuição", hint: "Certidão de tempo, períodos e frequência ano a ano" },
+  { n: 3, t: "Última remuneração", hint: "Contracheque da época de atividade (mês anterior à aposentadoria)" },
+  { n: 4, t: "Salários de contribuição", hint: "Histórico das contribuições (importe a planilha no Passo 4)" },
+  { n: 5, t: "Proventos", hint: "Memória de cálculo, valor fixado e contracheque de aposentado" },
+  { n: 6, t: "Atos", hint: "Portaria, publicação e Tribunal de Contas" },
+  { n: 7, t: "Acumulação", hint: "Declaração de (não) acumulação" },
+  { n: 8, t: "Magistério", hint: "Declaração de regência / magistério" },
+  { n: 9, t: "Documentos", hint: "Documentos reconhecidos no processo e suas páginas" },
+  { n: 0, t: "Outros dados", hint: "Dados lidos que não entram na Deliberação 260 (certidões, dependentes...)" },
+];
+
+/** Mesmo dado com o mesmo valor em vários documentos = uma linha só (CPF repetido não polui a tela). */
+function groupItems(list: Item[]): Item[][] {
+  const norm = (c: Field) => `${c.chave}|${c.chave.endsWith("cpf") || c.chave.endsWith("matricula") || c.chave.endsWith("pis_pasep")
+    ? c.valor.replace(/\D/g, "") : c.valor.trim().toUpperCase()}`;
+  const groups = new Map<string, Item[]>();
+  for (const it of list) {
+    const k = norm(it.c);
+    groups.set(k, [...(groups.get(k) ?? []), it]);
+  }
+  const order = Array.from(new Set(list.map((i) => i.c.chave)));
+  return Array.from(groups.values()).sort((a, b) => order.indexOf(a[0].c.chave) - order.indexOf(b[0].c.chave));
+}
+
+function topicOf(d: Doc, c: Field): number {
+  const k = c.chave;
+  if (k.startsWith("ctc.")) return 2;
+  if (k.startsWith("contracheque.")) return d.uso === "atividade" ? 3 : 5;
+  if (k.startsWith("calculo.") || ["ato.valor_proventos", "ato.paridade", "ato.integralidade"].includes(k)) return 5;
+  if (k.startsWith("ato.") || k.startsWith("publicacao.") || k.startsWith("tce.")) return 6;
+  if (k.startsWith("declaracao.")) return 7;
+  if (k.startsWith("regencia.")) return 8;
+  if (k.startsWith("pessoa.") || k.startsWith("vinculo.") || k.startsWith("processo.") || k.startsWith("requerimento.")) return 1;
+  return 0;
+}
+
+function TopicView({ job, editable, onPage, onChanged }: { job: JobDetail; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void }) {
+  const docs = job.arquivos.flatMap((f) => f.documentos.map((d) => ({ file: f.id, d })));
+  const items: Record<number, Item[]> = {};
+  for (const { file, d } of docs) for (const c of d.campos) (items[topicOf(d, c)] ??= []).push({ file, d, c });
+  const pend = (n: number) => (items[n] ?? []).filter((i) => !i.c.confirmado && !i.c.ignorado).length;
+  const extra = (n: number) => (n === 2 ? docs.filter((x) => x.d.frequencia.length).length
+    : n === 3 || n === 5 ? docs.filter((x) => x.d.rubricas.length && (n === 3) === (x.d.uso === "atividade") && x.d.tipo === "CONTRACHEQUE").length
+      : n === 4 ? docs.filter((x) => ["HISTORICO_CONTRIBUICOES", "FICHA_FINANCEIRA"].includes(x.d.tipo)).length : n === 9 ? docs.length : 0);
+  const first = TOPICS.find((t) => pend(t.n) > 0)?.n ?? 1;
+  const [open, setOpen] = useState<Record<number, boolean>>({ [first]: true });
+  return (
+    <div className="divide-y border-t">
+      {TOPICS.map((t) => {
+        const list = items[t.n] ?? [];
+        if (!list.length && !extra(t.n)) return null;
+        const p = pend(t.n);
+        const isOpen = Boolean(open[t.n]);
+        return (
+          <section key={t.n}>
+            <button type="button" onClick={() => setOpen((o) => ({ ...o, [t.n]: !o[t.n] }))}
+              className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-muted/40">
+              <span className={cn("flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 text-xs font-semibold",
+                p ? "border-warning text-warning" : "border-success text-success")}>{t.n || "…"}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">{t.t}</span>
+                <span className="block truncate text-2xs text-muted-foreground">{t.hint}</span>
+              </span>
+              {list.length > 0 && (p ? <Badge variant="warning">{p} a conferir</Badge> : <Badge variant="success">{list.length} conferido(s)</Badge>)}
+              <span className={cn("text-muted-foreground transition-transform", isOpen && "rotate-90")}>›</span>
+            </button>
+            {isOpen && (
+              <div className="pb-2">
+                {list.length > 0 && (
+                  <Table>
+                    <TableHeader><TableRow><TableHead className="w-1/4">Dado</TableHead><TableHead>Valor lido</TableHead><TableHead className="w-16">Pág.</TableHead><TableHead className="w-20">Confiança</TableHead><TableHead className="w-28" /></TableRow></TableHeader>
+                    <TableBody>{groupItems(list).map((g) => {
+                      const { file, c } = g[0];
+                      const merged = { ...c, confirmado: g.every((x) => x.c.confirmado), ignorado: g.every((x) => x.c.ignorado) };
+                      const origem = g.length === 1 ? `${g[0].d.tipo_display}${g[0].d.uso === "atividade" ? " (atividade)" : ""}`
+                        : `em ${g.length} documentos: ${Array.from(new Set(g.map((x) => x.d.tipo_display))).slice(0, 3).join(", ")}${g.length > 3 ? "…" : ""} (p. ${g.map((x) => x.c.pagina).join(", ")})`;
+                      return <FieldRow key={c.id} job={job.id} file={file} c={merged} editable={editable} onPage={onPage} onChanged={onChanged}
+                        origem={origem} also={g.slice(1).map((x) => x.c.id)} />;
+                    })}</TableBody>
+                  </Table>)}
+                {t.n === 2 && docs.filter((x) => x.d.frequencia.length).map((x) => <FreqTable key={x.d.id} job={job.id} file={x.file} d={x.d} editable={editable} onPage={onPage} onChanged={onChanged} />)}
+                {(t.n === 3 || t.n === 5) && docs.filter((x) => x.d.tipo === "CONTRACHEQUE" && x.d.rubricas.length && (t.n === 3) === (x.d.uso === "atividade"))
+                  .map((x) => <RubTable key={x.d.id} d={x.d} />)}
+                {t.n === 4 && <p className="px-4 py-2 text-xs text-muted-foreground">Histórico das contribuições localizado em {docs.filter((x) => ["HISTORICO_CONTRIBUICOES", "FICHA_FINANCEIRA"].includes(x.d.tipo)).map((x) => `p. ${x.d.pagina_inicial}${x.d.pagina_final > x.d.pagina_inicial ? `–${x.d.pagina_final}` : ""}`).join(", ") || "—"}. Os valores mês a mês entram pela planilha no Passo 4 (o leitor não digita a tabela de salários).</p>}
+                {t.n === 9 && (
+                  <ul className="grid gap-x-4 px-4 py-2 text-xs sm:grid-cols-2">
+                    {docs.map(({ file, d }) => (
+                      <li key={d.id} className="flex items-center justify-between gap-2 border-b py-1">
+                        <span className="truncate">{d.tipo_display}{d.uso === "atividade" && <span className="text-muted-foreground"> (atividade)</span>}
+                          {d.legibilidade !== "boa" && <span className="text-warning"> · legibilidade {d.legibilidade}</span>}</span>
+                        <button type="button" className="shrink-0 text-primary underline" onClick={() => onPage(file, d.pagina_inicial)}>p. {d.pagina_inicial}{d.pagina_final > d.pagina_inicial ? `–${d.pagina_final}` : ""}</button>
+                      </li>))}
+                  </ul>)}
+              </div>)}
+          </section>
+        );
+      })}
     </div>
   );
 }
 
 function ConfirmRow({ job, doc, index, value, onChanged }: { job: string; doc: string; index: number; value: number | null; onChanged: () => void }) {
   const confirm = async () => {
-    try { await api(`leitura/leituras/${job}/linha`, { method: "POST", body: { documento: doc, indice: index, coluna: "liquido", valor: value ?? 0 } }); onChanged(); }
+    try { await api(`leitura/leituras/${job}/linha`, { method: "POST", body: { documento: doc, indice: index, coluna: "bruto", valor: value ?? 0 } }); onChanged(); }
     catch (err) { toast.error((err as Error).message); }
   };
   return <button type="button" className="ml-2 rounded border border-warning-border px-1 text-2xs text-warning hover:bg-warning-soft" onClick={confirm} title="Os valores desta linha conferem com a página">confirmar</button>;
@@ -400,23 +709,35 @@ function CellInput({ job, doc, index, column, value, onChanged }: { job: string;
     onChange={(e) => setV(e.target.value.replace(/\D/g, ""))} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
 }
 
-function FieldRow({ job, file, c, editable, onPage, onChanged }: { job: string; file: string; c: Field; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void }) {
-  const [value, setValue] = useState(c.valor);
+function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = [] }: { job: string; file: string; c: Field; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void; origem?: string; also?: string[] }) {
+  const [value, setValue] = useState(toBr(c.valor));
   const [busy, setBusy] = useState(false);
-  useEffect(() => setValue(c.valor), [c.valor]);
+  useEffect(() => setValue(toBr(c.valor)), [c.valor]);
   const send = async (body: object) => {
     setBusy(true);
-    try { await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo: c.id, ...body } }); onChanged(); }
+    try {
+      // linha agrupada: a mesma decisão vale para o dado repetido nos outros documentos
+      const b = "valor" in body ? { ...body, valor: toIso(String((body as { valor: string }).valor)) } : body;
+      for (const campo of [c.id, ...also]) await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo, ...b } });
+      onChanged();
+    }
     catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
   };
-  const changed = value !== c.valor;
+  const changed = value !== toBr(c.valor);
   return (
     <TableRow className={cn(c.ignorado && "opacity-50", c.confirmado && !c.ignorado && "bg-success-soft/40")}>
-      <TableCell className="text-xs"><div className="font-medium">{c.rotulo}</div>{c.trecho && c.trecho !== c.valor && <div className="text-2xs text-muted-foreground" title="Trecho do documento">“{c.trecho.slice(0, 80)}”</div>}</TableCell>
+      <TableCell className="text-xs" title={c.trecho && c.trecho !== c.valor ? `Trecho do documento: “${c.trecho}”` : undefined}>
+        <div className="font-medium">{c.rotulo}</div>
+        {origem ? <div className="text-2xs text-muted-foreground">{origem}</div>
+          : c.trecho && c.trecho !== c.valor && <div className="text-2xs text-muted-foreground">“{c.trecho.slice(0, 80)}”</div>}</TableCell>
       <TableCell>{editable && !c.ignorado
-        ? <Input className="h-7 text-xs" value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && changed) send({ valor: value }); }} />
-        : <span className="text-xs">{c.valor}</span>}
-        {c.original !== c.valor && <div className="text-2xs text-muted-foreground">lido: {c.original}</div>}</TableCell>
+        ? <Input className={cn("h-7 text-xs", changed && "border-warning")} value={value} onChange={(e) => setValue(e.target.value)}
+            onBlur={() => { if (changed && !busy) send({ valor: value }); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && changed) send({ valor: value }); }} />
+        : <span className="text-xs">{toBr(c.valor)}</span>}
+        {c.original !== c.valor && !c.manual && <div className="text-2xs text-muted-foreground">lido: {toBr(c.original)}</div>}
+        {c.manual && <div className="text-2xs text-info">informado pela equipe</div>}
+        {c.ignorado && c.motivo && <div className="text-2xs text-muted-foreground">{c.motivo}</div>}</TableCell>
       <TableCell><button type="button" className="text-xs text-primary underline" title={c.caixa ? "Ver o trecho destacado" : "Ver a página"} onClick={() => onPage(file, c.pagina, c.caixa)}>{c.pagina}{c.caixa ? " 🔍" : ""}</button></TableCell>
       <TableCell><Badge variant={CONF[c.confianca]}>{c.confianca}</Badge></TableCell>
       <TableCell className="text-right">{editable && (

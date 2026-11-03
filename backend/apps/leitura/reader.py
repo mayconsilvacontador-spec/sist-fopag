@@ -19,6 +19,10 @@ DOC_TYPES = {
     "CERTIDAO_CASAMENTO": "Certidão de casamento / união estável", "CERTIDAO_NASCIMENTO": "Certidão de nascimento",
     "COMPROVANTE_RESIDENCIA": "Comprovante de residência", "LAUDO_MEDICO": "Laudo médico",
     "FICHA_FINANCEIRA": "Ficha financeira / histórico de salários", "LEGISLACAO": "Legislação / norma",
+    "CAPA_PROCESSO": "Capa / autuação do processo", "DESPACHO": "Despacho / encaminhamento", "PARECER": "Parecer",
+    "HISTORICO_CONTRIBUICOES": "Histórico das contribuições previdenciárias (salários)",
+    "DECLARACAO_OUTRA": "Declaração / termo", "PORTARIA_OUTRA": "Portaria de outro assunto (férias, licença...)",
+    "DECISAO_TCE": "Tribunal de Contas (envio / decisão)",
     "OUTRO": "Outro documento",
 }
 
@@ -38,15 +42,18 @@ FIELDS = {
     "ctc.periodo_fim": "Fim do período certificado", "ctc.data_emissao": "Data de emissão",
     "ctc.total_bruto_dias": "Tempo bruto total (dias)", "ctc.total_deducoes_dias": "Deduções totais (dias)",
     "ctc.total_liquido_dias": "Tempo líquido total (dias)", "ctc.fonte": "Fonte de informação",
-    "contracheque.competencia": "Competência", "contracheque.situacao": "Ativo ou inativo",
+    "contracheque.competencia": "Competência", "contracheque.situacao": "Situação no contracheque (ativo ou aposentado/pensionista)",
     "contracheque.total_proventos": "Total de proventos", "contracheque.total_descontos": "Total de descontos",
     "contracheque.liquido": "Líquido", "contracheque.base_previdencia": "Base de contribuição previdenciária",
     "requerimento.data": "Data do requerimento", "requerimento.beneficio": "Benefício pedido",
     "requerimento.regra_pedida": "Regra / fundamento pedido", "processo.numero": "Nº do processo",
+    "processo.data_inicio": "Início do processo", "tce.processo": "Nº do processo no TCE",
+    "tce.acordao": "Acórdão / decisão do TCE", "tce.data_envio": "Enviado ao TCE em",
+    "tce.data_julgamento": "Data do julgamento no TCE", "tce.resultado": "Resultado no TCE",
     "ato.numero": "Nº do ato", "ato.data": "Data do ato", "ato.tipo_beneficio": "Benefício concedido",
     "ato.fundamentacao": "Fundamentação", "ato.valor_proventos": "Valor dos proventos", "ato.paridade": "Paridade",
     "ato.integralidade": "Integralidade", "publicacao.data": "Data da publicação", "publicacao.veiculo": "Veículo",
-    "calculo.valor_total": "Total calculado", "calculo.fundamentacao": "Fundamentação do cálculo",
+    "calculo.valor_total": "Total calculado", "calculo.media": "Média dos salários de contribuição", "calculo.fator": "Fator de proporcionalidade", "ato.vigencia": "Vigência do ato (data de validade)", "calculo.fundamentacao": "Fundamentação do cálculo",
     "declaracao.acumula": "Acumula cargo/benefício?", "declaracao.detalhe": "Detalhe da declaração",
     "regencia.periodo_inicio": "Início da regência", "regencia.periodo_fim": "Fim da regência",
     "regencia.total_dias": "Total de dias de regência", "obito.data": "Data do óbito",
@@ -134,7 +141,12 @@ Regras:
 - Use "outro" (com "rotulo" descritivo) só para dado importante sem campo próprio.
 - Em "observacoes", aponte rasuras, divergências visíveis ou páginas ilegíveis."""
 
-MAX_BYTES = 30 * 1024 * 1024
+MAX_BYTES = 30 * 1024 * 1024  # leitura por IA (limite da API)
+LOCAL_MAX_BYTES = 100 * 1024 * 1024  # leitura local (OCR no servidor)
+
+
+def max_bytes(engine: str) -> int:
+    return LOCAL_MAX_BYTES if engine == "LOCAL" else MAX_BYTES
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0)}  # US$ por milhão de tokens
 
 

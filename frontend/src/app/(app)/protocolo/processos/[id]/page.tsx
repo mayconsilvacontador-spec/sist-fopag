@@ -211,7 +211,7 @@ function Attachments({ process, canEdit }: { process: ProcessRow; canEdit: boole
         {canEdit && (
           <div className="grid gap-3 rounded-md border bg-muted/40 p-3 sm:grid-cols-3">
             <FormField label="Descrição" htmlFor="att-desc"><Input id="att-desc" value={description} onChange={(e) => setDescription(e.target.value)} /></FormField>
-            <FormField label="Arquivo (PDF, JPG ou PNG até 10 MB)" htmlFor="att-file"><Input id="att-file" ref={fileRef} type="file" accept=".pdf,.jpg,.jpeg,.png" className="py-1" /></FormField>
+            <FormField label="Arquivo (PDF, JPG ou PNG até 100 MB)" htmlFor="att-file"><Input id="att-file" ref={fileRef} type="file" accept=".pdf,.jpg,.jpeg,.png" className="py-1" /></FormField>
             <div className="flex items-end"><Button onClick={upload} disabled={busy}>{busy ? <Loader2 className="animate-spin" /> : <Upload />} Anexar</Button></div>
           </div>
         )}

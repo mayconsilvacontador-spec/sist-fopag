@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { ChecklistPanel } from "@/components/concessao/checklist-panel";
+import { Del260Card } from "@/components/concessao/del260-card";
 import { STAGE_VARIANT } from "@/components/concessao/concession-list";
 import { useSession } from "@/components/providers/session-provider";
 import { FormField } from "@/components/shared/form-field";
@@ -39,7 +40,7 @@ const STEPS: [ConcessionStage[], string, string][] = [
   [["PRESIDENCIA"], "Assinatura", "Presidência"],
   [["ATO_EMITIDO"], "Publicação", "Folha"],
   [["PUBLICADO"], "Implantação", "Folha"],
-  [["IMPLANTADO"], "TCE-RJ", "COMPREV"],
+  [["IMPLANTADO", "REGISTRADO"], "TCE-RJ", "COMPREV"],
 ];
 const MODALITY = [
   [1, "Por idade"], [2, "Por tempo de contribuição"], [3, "Compulsória"], [4, "Por incapacidade permanente"],
@@ -187,6 +188,20 @@ function Detail({ id }: { id: string }) {
               <Card className="border-success-border"><CardContent className="p-4 text-xs text-success">
                 <CheckCircle2 className="mr-1 inline h-4 w-4" /> {c.kind === "REVISAO" ? "Revisão aplicada" : "Implantado"} em {formatDateTime(c.implanted_at)}. Veja em <Link href="/folha/beneficiarios" className="underline">Folha › Beneficiários</Link>.
               </CardContent></Card>
+              <TceReadiness id={id} />
+              {c.kind === "APOSENTADORIA" && <Del260Card id={id} canEdit={can("concessao.tce", "editar")} />}
+              <TceCard c={c} canEdit={can("concessao.tce", "editar")} canAnnul={can("concessao.presidencia", "aprovar")} run={run} />
+            </>
+          )}
+          {c.stage === "REGISTRADO" && (
+            <>
+              <Card className="border-info-border"><CardContent className="p-4 text-xs">
+                <CheckCircle2 className="mr-1 inline h-4 w-4 text-success" /> Concessão registrada <b>só para a Deliberação TCE-RJ 260</b>: o
+                benefício é pago por outro sistema e <b>não está na folha do SIST</b>. Gere a Ficha FATIMA e o SalContr.txt e acompanhe o TCE abaixo.
+              </CardContent></Card>
+              <TceReadiness id={id} />
+              {c.kind === "APOSENTADORIA" && <Del260Card id={id} canEdit={can("concessao.tce", "editar")} />}
+              {can("concessao.implantacao", "aprovar") && <IncludePayrollCard c={c} onDone={reload} />}
               <TceCard c={c} canEdit={can("concessao.tce", "editar")} canAnnul={can("concessao.presidencia", "aprovar")} run={run} />
             </>
           )}
@@ -458,6 +473,66 @@ function ImplantCard({ c, onImplant }: { c: Concession; onImplant: (pw: string) 
   );
 }
 
+/** O que falta para a Ficha FATIMA / SalContr.txt (Deliberação TCE-RJ 260) sair completa. */
+function TceReadiness({ id }: { id: string }) {
+  const { data } = useSWR<{ pendencias: string[] }>(`concessoes/${id}/pendencias-tce`, fetcher);
+  if (!data) return null;
+  return data.pendencias.length === 0 ? (
+    <Card className="border-success-border"><CardContent className="p-3 text-xs text-success">
+      <CheckCircle2 className="mr-1 inline h-4 w-4" /> Deliberação 260 pronta para envio: a Ficha FATIMA e o SalContr.txt podem ser gerados.
+    </CardContent></Card>
+  ) : (
+    <Card className="border-warning-border bg-warning-soft/40"><CardContent className="p-3 text-xs">
+      <b>Falta para a Deliberação 260 sair completa:</b>
+      <ul className="ml-4 mt-1 list-disc">{data.pendencias.map((p) => <li key={p}>{p}</li>)}</ul>
+    </CardContent></Card>
+  );
+}
+
+/** Concessão registrada só para a Deliberação 260 → passa a ser paga pela folha do SIST. */
+function IncludePayrollCard({ c, onDone }: { c: Concession; onDone: () => void }) {
+  const groups = useSWR<{ id: string; code: string; name: string; active: boolean }[]>("payroll-groups", fetcher);
+  const [f, setF] = useState({ folha: "", valor: String(c.total ?? ""), pago_ate: "", password: "" });
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ folha: string; pago_ate: string }>(`concessoes/${c.id}/incluir-folha`, { method: "POST", body: f });
+      toast.success(`Benefício incluído na folha ${r.folha} (sem retroativo até ${r.pago_ate}).`);
+      onDone();
+    } catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <Card>
+      <CardContent className="space-y-3 p-4 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex-1"><b>Incluir na folha do SIST</b> — quando o RPPS passar a pagar este benefício pelo SIST (sem reimportar o processo).</div>
+          <Button size="sm" variant="outline" onClick={() => setOpen((v) => !v)}>{open ? "Cancelar" : "Incluir na folha"}</Button>
+        </div>
+        {open && (
+          <div className="grid gap-3 sm:grid-cols-4">
+            <FormField label="Folha" htmlFor="if-folha">
+              <Select id="if-folha" value={f.folha} onChange={(e) => setF({ ...f, folha: e.target.value })}>
+                <option value="">Selecione…</option>
+                {groups.data?.filter((g) => g.active).map((g) => <option key={g.id} value={g.id}>{g.code} — {g.name}</option>)}
+              </Select>
+            </FormField>
+            <FormField label="Valor atual (R$)" htmlFor="if-valor"><Input id="if-valor" value={f.valor} onChange={(e) => setF({ ...f, valor: e.target.value })} /></FormField>
+            <FormField label="Pago pelo sistema anterior até" htmlFor="if-pago" hint="Sem retroativo até este mês.">
+              <Input id="if-pago" type="month" value={f.pago_ate} onChange={(e) => setF({ ...f, pago_ate: e.target.value })} />
+            </FormField>
+            <FormField label="Sua senha" htmlFor="if-senha">
+              <Input id="if-senha" type="password" autoComplete="current-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+            </FormField>
+            <div className="sm:col-span-4"><Button size="sm" onClick={send} disabled={busy || !f.folha || !f.pago_ate || !f.password}>Incluir na folha</Button></div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function TceCard({ c, canEdit, canAnnul, run }: { c: Concession; canEdit: boolean; canAnnul: boolean; run: (p: string, b?: unknown, ok?: string) => Promise<void> }) {
   const [send, setSend] = useState({ sent_date: today(), reference: "" });
   const [judg, setJudg] = useState({ result: "LEGAL", result_date: today(), notes: "" });
@@ -505,19 +580,27 @@ function TceCard({ c, canEdit, canAnnul, run }: { c: Concession; canEdit: boolea
 }
 
 function RevisionPanel({ c, onSubmit }: { c: Concession; onSubmit: (b: Record<string, unknown>) => Promise<void> }) {
-  const [f, setF] = useState({ amount: c.total ? c.total.replace(".", ",") : "", validity_date: c.validity_date ?? today(), reason: c.revision_reason });
+  const calc = (c.calculation ?? {}) as Record<string, unknown>;
+  const [f, setF] = useState({ amount: c.total ? c.total.replace(".", ",") : "", validity_date: c.validity_date ?? today(), reason: c.revision_reason,
+    origin: String(calc.origem ?? "REVISAO"), deadline: String(calc.prazo_cumprimento ?? "") });
   const [busy, setBusy] = useState(false);
   return (
     <Card>
       <CardHeader><CardTitle>Instrução da revisão</CardTitle></CardHeader>
       <CardContent className="grid gap-3 text-xs sm:grid-cols-2">
         <div className="sm:col-span-2 rounded border bg-muted/40 px-3 py-2">Benefício revisto: <b>{c.revised_benefit_label}</b></div>
+        <FormField label="Origem" htmlFor="rv-o" required>
+          <Select id="rv-o" value={f.origin} onChange={(e) => setF({ ...f, origin: e.target.value })}>
+            <option value="REVISAO">Revisão administrativa</option><option value="JUDICIAL">Cumprimento de decisão judicial</option>
+            <option value="TCE">Cumprimento de determinação do TCE</option></Select></FormField>
+        <FormField label="Prazo para cumprimento" htmlFor="rv-p" required={f.origin !== "REVISAO"} hint="Da intimação / do acórdão. Vira o vencimento do processo no Protocolo.">
+          <Input id="rv-p" type="date" value={f.deadline} onChange={(e) => setF({ ...f, deadline: e.target.value })} /></FormField>
         <FormField label="Novo valor mensal (R$)" htmlFor="rv-a" required><Input id="rv-a" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} placeholder="0,00" /></FormField>
         <FormField label="A partir de" htmlFor="rv-d" required><Input id="rv-d" type="date" value={f.validity_date} onChange={(e) => setF({ ...f, validity_date: e.target.value })} /></FormField>
         <FormField label="Motivo / fundamento da revisão" htmlFor="rv-r" required className="sm:col-span-2"><Textarea id="rv-r" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /></FormField>
-        <div className="sm:col-span-2"><Button disabled={busy} onClick={async () => { setBusy(true); try { await onSubmit(f); } catch { /* exibida */ } finally { setBusy(false); } }}>
+        <div className="sm:col-span-2"><Button disabled={busy} onClick={async () => { setBusy(true); try { await onSubmit({ ...f, deadline: f.deadline || null }); } catch { /* exibida */ } finally { setBusy(false); } }}>
           {busy && <Loader2 className="animate-spin" />} Salvar instrução</Button>
-          <span className="ml-3 text-2xs text-muted-foreground">O novo valor só vale depois do parecer jurídico, da portaria assinada e da publicação.</span></div>
+          <span className="ml-3 text-2xs text-muted-foreground">O novo valor só vale depois do parecer jurídico, da portaria assinada e da publicação. Se a data de efeito for anterior à próxima folha, as diferenças dos meses já pagos são calculadas sozinhas na implantação.</span></div>
       </CardContent>
     </Card>
   );

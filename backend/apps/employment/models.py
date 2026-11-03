@@ -21,6 +21,9 @@ class LinkType(models.IntegerChoices):  # CO_TIPO_VINCULO (SPREV)
     EFETIVO_COMISSAO = 2, "Efetivo ocupante de cargo em comissão"
     ESTAVEL = 3, "Estável (art. 19 ADCT)"
     OUTROS = 4, "Outros"
+    # fora do leiaute SPREV (não são segurados do RPPS): separam a folha de ativos
+    COMISSIONADO = 5, "Comissionado (só cargo em comissão)"
+    ESTAGIARIO = 6, "Estagiário"
 
 
 class Regime(models.TextChoices):
@@ -143,6 +146,7 @@ class EventType(models.TextChoices):
     RETORNO = "RETORNO", "Retorno ao exercício"
     ABONO = "ABONO", "Concessão de abono de permanência"
     GRATIFICACAO = "GRATIFICACAO", "Gratificação / vantagem"
+    FERIAS = "FERIAS", "Férias (gozo)"
     APOSENTADORIA = "APOSENTADORIA", "Aposentadoria"
     EXONERACAO = "EXONERACAO", "Exoneração / demissão"
     FALECIMENTO = "FALECIMENTO", "Falecimento"

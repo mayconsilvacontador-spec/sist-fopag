@@ -4,10 +4,11 @@ from datetime import date
 from django.db import transaction
 
 from apps.institutions.models import Parameter
-from apps.institutions.services import set_parameter
+from apps.institutions.services import seed_history, set_parameter
 
+from .historico import IRRF_HISTORY
 from .models import Rubric
-from .tax import IR_PARAM, MARGIN_PARAM, RATE_PARAM
+from .tax import INSS_PARAM, IR_PARAM, MARGIN_PARAM, RATE_PARAM
 
 # código, descrição, tipo, cálculo, IR, RPPS, 13º, margem, dedutível do IR
 DEFAULT_RUBRICS = [
@@ -51,6 +52,28 @@ IR_TABLES = [
 ]
 
 
+# Contribuição ao INSS (RGPS) dos comissionados e demais não segurados do RPPS na Folha de Ativos
+INSS_TABLES = [
+    (date(2024, 1, 1), {"faixas": [["1412.00", "0.075"], ["2666.68", "0.09"], ["4000.03", "0.12"], ["7786.02", "0.14"]],
+                        "fonte": "Portaria Interministerial MPS/MF nº 2/2024"}),
+    (date(2025, 1, 1), {"faixas": [["1518.00", "0.075"], ["2793.88", "0.09"], ["4190.83", "0.12"], ["8157.41", "0.14"]],
+                        "fonte": "Portaria Interministerial MPS/MF nº 6/2025"}),
+    (date(2026, 1, 1), {"faixas": [["1621.00", "0.075"], ["2902.84", "0.09"], ["4354.27", "0.12"], ["8475.55", "0.14"]],
+                        "fonte": "Portaria Interministerial MPS/MF de 2026 — CONFERIR valores antes do uso"}),
+]
+
+
+def ensure_inss_table(institution) -> bool:
+    """Grava a tabela do INSS (sugestão, a conferir em Administração › Parâmetros) se ainda não existir."""
+    if Parameter.objects.filter(institution=institution, key=INSS_PARAM).exists():
+        return False
+    for i, (start, table) in enumerate(INSS_TABLES):
+        set_parameter(institution, INSS_PARAM, table, start,
+                      description="Tabela de contribuição do segurado empregado ao INSS (comissionados — Folha de Ativos)",
+                      change_reason="" if i == 0 else f"Nova tabela — {table['fonte']}")
+    return True
+
+
 @transaction.atomic
 def seed_payroll(institution) -> dict:
     created = {"rubricas": 0, "parametros": []}
@@ -65,6 +88,8 @@ def seed_payroll(institution) -> dict:
             set_parameter(institution, IR_PARAM, table, start, description="Tabela progressiva mensal do IRRF",
                           change_reason="" if i == 0 else f"Nova tabela — {table['fonte']}")
         created["parametros"].append(IR_PARAM)
+    if seed_history(institution, IR_PARAM, IRRF_HISTORY, "Tabela progressiva mensal do IRRF"):  # 1991 → 01/2024
+        created["parametros"].append(f"{IR_PARAM} (histórico)")
     if not Parameter.objects.filter(institution=institution, key=RATE_PARAM).exists():
         set_parameter(institution, RATE_PARAM, "0.14", date(2025, 9, 1),
                       description="Alíquota de contribuição de servidores, aposentados e pensionistas "
@@ -74,4 +99,6 @@ def seed_payroll(institution) -> dict:
         set_parameter(institution, MARGIN_PARAM, "0.35", date(2020, 1, 1),
                       description="Margem consignável (fração da base). Ajustar conforme a lei municipal.")
         created["parametros"].append(MARGIN_PARAM)
+    if ensure_inss_table(institution):
+        created["parametros"].append(INSS_PARAM)
     return created

@@ -145,12 +145,15 @@ MODULES: list[ModuleDef] = [
     _m("folha.contracheques", "Contracheques", "folha", [V, EXP], 5, True),
     _m("folha.informe_rendimentos", "Informe de Rendimentos", "folha", [V, CALC, EXP], 5, True),
     _m("folha.relatorios", "Relatórios da Folha", "folha", [V, EXP], 5, True),
+    _m("folha.reajuste", "Reajuste em massa", "folha", [V, I, X, APR], 5, True),
+    _m("folha.simulacao", "Simulação de impacto", "folha", [V, EXP], 5, True),
     # Folha de Ativos (servidores em atividade) — para todos os tipos de órgão
     _m("ativos.vencimentos", "Tabela de Vencimentos", "ativos", CRUD, 9, True),
     _m("ativos.rubricas", "Rubricas (ativos)", "ativos", CRUD, 9, True),
     _m("ativos.lancamentos", "Lançamentos (ativos)", "ativos", CRUD, 9, True),
     _m("ativos.folha", "Folha de Ativos", "ativos", [V, I, X, CALC, APR, FECH, REAB, EXP], 9, True),
     _m("ativos.ficha_financeira", "Ficha financeira e contribuições", "ativos", [V, I, EXP], 9, True),
+    _m("ativos.migracao", "Migração de servidores (outro sistema)", "ativos", [V, I], 9, True),
     # eSocial
     _m("esocial.painel", "Painel eSocial", "esocial", [V], 6, True),
     _m("esocial.s2400", "S-2400", "esocial", [V, I, E, APR], 6, True),

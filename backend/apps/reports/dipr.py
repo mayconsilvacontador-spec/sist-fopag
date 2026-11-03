@@ -69,11 +69,14 @@ def collect(inst, comp: date, kind: str = "MENSAL") -> list[dict]:
     cache, rows = {}, []
     # ---- ativos pela Folha de Ativos do SIST
     covered = set()
-    if kind == "MENSAL":
-        slips = (ActivePayslip.objects.filter(institution=inst, run__year=comp.year, run__month=comp.month)
+    if kind in ("MENSAL", "DECIMO"):
+        slips = (ActivePayslip.objects.filter(institution=inst, run__year=comp.year, run__month=comp.month,
+                                              run__kind="MENSAL" if kind == "MENSAL" else "DECIMO")
+                 .filter(link__link_type__lte=4, link__regime="ESTATUTARIO")  # comissionado/estagiário não é segurado
                  .exclude(run__status="ABERTA").select_related("run__organ", "person"))
         contrib = defaultdict(lambda: ZERO)
-        for it in ActivePayslipItem.objects.filter(payslip__in=slips, rubric__calc="CONTRIB_RPPS").values("payslip_id", "amount"):
+        for it in ActivePayslipItem.objects.filter(payslip__in=slips, rubric__calc="CONTRIB_RPPS" if kind == "MENSAL" else "CONTRIB_13"
+                                                   ).values("payslip_id", "amount"):
             contrib[it["payslip_id"]] += it["amount"]
         for s in slips:
             covered.add((s.person_id, s.registration))

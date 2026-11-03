@@ -2,7 +2,8 @@
 Folha de Ativos.
 ativos/vencimentos/   tabela de vencimentos (POST cria nova vigência; o valor anterior é encerrado, nunca apagado)
 ativos/rubricas/      rubricas (sugestão inicial criada no primeiro acesso)
-ativos/lancamentos/   lançamentos por vínculo (?vinculo= &search=)
+ativos/lancamentos/   lançamentos por vínculo (?vinculo= &search=); modelo-variaveis/ + importar-variaveis/ =
+                      planilha das variáveis do mês (`variaveis.py`)
 ativos/folhas/        folhas por órgão (POST {orgao, ano, mes}); calcular/ conferir/ fechar/ reabrir/ excluir/;
                       contracheques/ (?search=), contracheques/<id>/ ; ativos/vinculos/ (busca de vínculos do órgão)
 """
@@ -94,6 +95,8 @@ class RubricViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Create
 
     def get_queryset(self):
         services.ensure_default_rubrics(self.get_institution())
+        if self.action == "list":
+            services.ensure_calc_rubrics(self.get_institution())
         qs = super().get_queryset()
         if self.request.query_params.get("lancamento") == "1":
             qs = qs.filter(calc="LANCAMENTO", active=True)
@@ -111,6 +114,7 @@ class RubricViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Create
             raise BusinessRuleError("A forma de cálculo não pode mudar: a rubrica já tem lançamentos.")
         r = serializer.save()
         services.validate_rubric(r)
+        r.save()
 
 
 # ------------------------------------------------------------------ lançamentos
@@ -120,6 +124,7 @@ class EntrySerializer(serializers.ModelSerializer):
     person_name = serializers.CharField(source="link.person.name", read_only=True)
     registration = serializers.CharField(source="link.registration", read_only=True)
     organ_name = serializers.CharField(source="link.organ.name", read_only=True)
+    process_code = serializers.CharField(source="process.code", read_only=True, default="")
 
     class Meta:
         model = ActiveEntry
@@ -151,8 +156,9 @@ class EntryViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.CreateM
         return qs
 
     def _check(self, e):
-        if e.link.institution_id != self.get_institution().pk or e.rubric.institution_id != self.get_institution().pk:
-            raise BusinessRuleError("Vínculo ou rubrica de outra instituição.")
+        inst = self.get_institution().pk
+        if e.link.institution_id != inst or e.rubric.institution_id != inst or (e.process and e.process.institution_id != inst):
+            raise BusinessRuleError("Vínculo, rubrica ou processo de outra instituição.")
         services.validate_entry(e)
 
     def perform_create(self, serializer):
@@ -166,11 +172,45 @@ class EntryViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.CreateM
         self._check(e)
         e.save()
 
+    @action(detail=False, methods=["get"], url_path="modelo-variaveis")
+    def modelo_variaveis(self, request):
+        """Planilha das variáveis do mês (com as abas de consulta SERVIDORES e RUBRICAS; ?orgao= filtra)."""
+        from django.http import HttpResponse
+
+        from apps.cadastros.models import Organ
+
+        from .variaveis import template_xlsx
+
+        inst = self.get_institution()
+        organ = Organ.objects.filter(institution=inst, pk=request.query_params["orgao"]).first()             if request.query_params.get("orgao") else None
+        resp = HttpResponse(template_xlsx(inst, organ),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="SIST_variaveis_do_mes.xlsx"'
+        return resp
+
+    @action(detail=False, methods=["post"], url_path="importar-variaveis")
+    def importar_variaveis(self, request):
+        """multipart file + ano + mes [+ confirmar=1]: confere; com confirmar grava (tudo ou nada)."""
+        from .variaveis import import_variables
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise BusinessRuleError("Selecione a planilha de variáveis preenchida.")
+        if upload.size > 20 * 1024 * 1024:
+            raise BusinessRuleError("Arquivo maior que 20 MB.")
+        try:
+            year, month = int(request.data.get("ano")), int(request.data.get("mes"))
+        except (TypeError, ValueError):
+            raise BusinessRuleError("Informe a competência (mês e ano).")
+        return Response(import_variables(self.get_institution(), upload.read(), upload.name, year=year, month=month,
+                                         apply=str(request.data.get("confirmar")) in ("1", "true")))
+
 
 # ------------------------------------------------------------------ folhas e contracheques
 class RunSerializer(serializers.ModelSerializer):
     organ_name = serializers.CharField(source="organ.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
     checked_by_name = serializers.CharField(source="checked_by.full_name", read_only=True, default="")
     closed_by_name = serializers.CharField(source="closed_by.full_name", read_only=True, default="")
 
@@ -210,7 +250,8 @@ class RunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
     queryset = ActiveRun.objects.select_related("organ", "checked_by", "closed_by")
     action_permissions = {"create": "incluir", "calcular": "calcular", "conferir": "aprovar", "fechar": "fechar",
                           "reabrir": "reabrir", "excluir": "excluir", "contracheques": "visualizar",
-                          "contracheque": "visualizar", "orgaos": "visualizar"}
+                          "contracheque": "visualizar", "orgaos": "visualizar", "conferencia_anterior": "visualizar",
+                          "credito": "exportar"}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -221,6 +262,8 @@ class RunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
             qs = qs.filter(status=p["situacao"])
         if p.get("ano"):
             qs = qs.filter(year=p["ano"])
+        if p.get("tipo"):
+            qs = qs.filter(kind=p["tipo"])
         return qs
 
     def create(self, request, *args, **kwargs):
@@ -234,7 +277,9 @@ class RunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
             year, month = int(d.get("ano")), int(d.get("mes"))
         except (TypeError, ValueError):
             raise serializers.ValidationError({"mes": "Informe mês e ano."})
-        return Response(RunSerializer(services.open_run(inst, organ=organ, year=year, month=month)).data, status=201)
+        run = services.open_run(inst, organ=organ, year=year, month=month, kind=d.get("tipo") or "MENSAL",
+                                percent=d.get("percentual") or None)
+        return Response(RunSerializer(run).data, status=201)
 
     @action(detail=True, methods=["post"])
     def calcular(self, request, pk=None):
@@ -256,6 +301,18 @@ class RunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
     def excluir(self, request, pk=None):
         services.delete_run(self.get_object(), request.data.get("justification", ""))
         return Response(status=204)
+
+    @action(detail=True, methods=["get"])
+    def credito(self, request, pk=None):
+        """Relação de crédito da folha (o arquivo do banco sai em Gestão Financeira › Pagamentos)."""
+        return Response(services.credit_list(self.get_object()))
+
+    @action(detail=True, methods=["get"], url_path="conferencia-anterior")
+    def conferencia_anterior(self, request, pk=None):
+        """Folha paralela: SIST × ficha financeira do sistema de origem, rubrica por rubrica."""
+        from .migracao import parallel
+
+        return Response(parallel(self.get_object()))
 
     @action(detail=True, methods=["get"])
     def contracheques(self, request, pk=None):
@@ -458,3 +515,36 @@ class FinancialRecordViewSet(InstitutionScopedMixin, viewsets.GenericViewSet):
         return Response(add_manual(person, competence=comp, link=link, base=dec("base"), rate=rate,
                                    withheld=dec("descontado"), kind=str(request.data.get("tipo_folha") or "MENSAL"),
                                    to_history_too=hist), status=201)
+
+
+class MigrationViewSet(InstitutionScopedMixin, viewsets.GenericViewSet):
+    """
+    Migração da folha de ativos de outro sistema (`pessoal/migracao.py`).
+    GET  ativos/migracao/modelo/     modelo Excel (LEIA-ME, RUBRICAS, TABELA_VENCIMENTOS, SERVIDORES, LANCAMENTOS)
+    POST ativos/migracao/importar/   multipart file [+ confirmar=1] — confere; com confirmar grava (tudo ou nada)
+    """
+
+    module_code = "ativos.migracao"
+    action_permissions = {"modelo": "visualizar", "importar": "incluir"}
+
+    @action(detail=False, methods=["get"])
+    def modelo(self, request):
+        from django.http import HttpResponse
+
+        from .migracao import template_xlsx
+
+        resp = HttpResponse(template_xlsx(), content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="SIST_modelo_migracao_folha_ativos.xlsx"'
+        return resp
+
+    @action(detail=False, methods=["post"])
+    def importar(self, request):
+        from .migracao import import_workbook
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise BusinessRuleError("Selecione o modelo de migração preenchido.")
+        if upload.size > 30 * 1024 * 1024:
+            raise BusinessRuleError("Arquivo maior que 30 MB.")
+        return Response(import_workbook(self.get_institution(), upload.read(), upload.name,
+                                        apply=str(request.data.get("confirmar")) in ("1", "true")))

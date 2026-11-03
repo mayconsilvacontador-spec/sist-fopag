@@ -261,3 +261,28 @@ def set_parameter(
 def _require_justification(text: str) -> None:
     if not text or len(text.strip()) < 10:
         raise BusinessRuleError("Informe uma justificativa com pelo menos 10 caracteres.")
+
+
+def seed_history(inst, key: str, table, description: str) -> int:
+    """
+    Inclui as vigências ANTERIORES à primeira já cadastrada (nunca altera versões existentes). Cada faixa termina
+    na véspera da seguinte; a última termina na véspera da primeira versão já existente (ou fica aberta).
+    Linhas: (início AAAA-MM-DD, valor) ou (início, valor, descrição própria — ex.: moeda da época).
+    """
+    from django.db.models import Max, Min
+
+    qs = Parameter.objects.filter(institution=inst, key=key)
+    first = qs.aggregate(m=Min("valid_from"))["m"]
+    version = qs.aggregate(m=Max("version"))["m"] or 0
+    rows = [(date.fromisoformat(r[0]), r[1], r[2] if len(r) > 2 else description) for r in table]
+    rows = [r for r in rows if first is None or r[0] < first]
+    created = 0
+    for i, (start, value, desc) in enumerate(rows):
+        nxt = rows[i + 1][0] if i + 1 < len(rows) else first
+        version += 1
+        Parameter.objects.create(institution=inst, key=key, value=value, valid_from=start,
+                                 valid_to=nxt - timedelta(days=1) if nxt else None, version=version,
+                                 description=desc[:255],
+                                 change_reason="Série histórica (carga inicial) — conferir com a norma oficial")
+        created += 1
+    return created

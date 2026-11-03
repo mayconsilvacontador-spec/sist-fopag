@@ -53,7 +53,13 @@ def _justify(text: str):
 def create_batch(run, account: TreasuryAccount, payment_date: date) -> PaymentBatch:
     """Lote com os líquidos da folha FECHADA que ainda não foram pagos nem estão em outro lote em andamento."""
     from apps.folha.models import RunStatus
+    from apps.pessoal.models import ActiveRun
 
+    if isinstance(run, ActiveRun):
+        return _create_active_batch(run, account, payment_date)
+    if account.plan_id is None:
+        raise BusinessRuleError("Esta conta é da folha dos ativos de um órgão: a folha de benefícios é paga pela conta "
+                                "do plano.")
     if run.status != RunStatus.FECHADA:
         raise BusinessRuleError("O lote de pagamento é gerado a partir de folha FECHADA (e ainda não paga).")
     plan = run.payroll_group.plan
@@ -87,6 +93,42 @@ def create_batch(run, account: TreasuryAccount, payment_date: date) -> PaymentBa
     return batch
 
 
+def _create_active_batch(run, account: TreasuryAccount, payment_date: date) -> PaymentBatch:
+    """Folha dos ativos: paga pela conta do PRÓPRIO órgão empregador (nunca por conta de plano do RPPS)."""
+    from apps.pessoal.models import RunStatus as ActiveStatus
+
+    if run.status != ActiveStatus.FECHADA:
+        raise BusinessRuleError("O lote de pagamento é gerado a partir de folha FECHADA (e ainda não paga).")
+    if account.purpose != "FOLHA_ATIVOS" or account.organ_id != run.organ_id:
+        raise BusinessRuleError(f"A folha dos ativos de {run.organ.name} é paga pela conta do próprio órgão "
+                                "(conta com finalidade 'Pagamento da folha dos ativos' ligada a este órgão).")
+    if not account.active:
+        raise BusinessRuleError("Conta bancária inativa.")
+    busy = PaymentItem.objects.filter(active_payslip__run=run).exclude(status=ItemStatus.REJEITADO) \
+        .exclude(batch__status=BatchStatus.CANCELADO).values_list("active_payslip_id", flat=True)
+    slips = run.payslips.filter(net__gt=0).exclude(pk__in=list(busy)).select_related("person")
+    last = PaymentBatch.objects.filter(institution=run.institution).order_by("-number").first()
+    batch = PaymentBatch.objects.create(institution=run.institution, active_run=run, plan=None, account=account,
+                                        number=(last.number + 1) if last else 1, payment_date=payment_date)
+    skipped, total, n = [], ZERO, 0
+    for s in slips:
+        if not s.bank:
+            skipped.append(s.person.name)
+            continue
+        n += 1
+        PaymentItem.objects.create(institution=run.institution, batch=batch, active_payslip=s, beneficiary=s.person,
+                                   our_number=f"L{batch.number}I{n}"[:20], bank=s.bank, amount=s.net)
+        total += s.net
+    if n == 0:
+        raise BusinessRuleError("Nenhum pagamento a incluir (todos já estão em lote ou sem conta bancária).")
+    batch.total, batch.items_count = total, n
+    batch.notes = ("Sem conta bancária (fora do lote): " + ", ".join(skipped)) if skipped else ""
+    batch.save()
+    log_event("CREATE", module="financeiro.pagamentos", obj=batch, object_repr=f"{batch} — {run}",
+              extra={"itens": n, "total": str(total)})
+    return batch
+
+
 @transaction.atomic
 def approve_batch(batch: PaymentBatch, user) -> PaymentBatch:
     if batch.status != BatchStatus.RASCUNHO:
@@ -115,7 +157,13 @@ def generate_remittance(batch: PaymentBatch) -> BankFile:
         raise BusinessRuleError("O arquivo só é gerado para lote APROVADO.")
     acc = TreasuryAccount.objects.select_for_update().select_related("bank").get(pk=batch.account_id)
     inst = batch.institution
-    if not inst.cnpj:
+    payer_cnpj, payer_name = inst.cnpj, inst.name
+    if batch.active_run_id:  # folha dos ativos: quem paga é o órgão empregador
+        organ = batch.active_run.organ
+        payer_cnpj, payer_name = organ.cnpj, organ.name
+        if not payer_cnpj:
+            raise BusinessRuleError(f"Cadastre o CNPJ do órgão {organ.name} (Cadastros › Órgãos).")
+    if not payer_cnpj:
         raise BusinessRuleError("Cadastre o CNPJ da instituição (Administração › Instituição).")
     items = list(batch.items.filter(status=ItemStatus.PENDENTE).select_related("beneficiary"))
     payees = [cnab.Payee(our_number=i.our_number, name=i.beneficiary.name, cpf=i.beneficiary.cpf,
@@ -123,8 +171,8 @@ def generate_remittance(batch: PaymentBatch) -> BankFile:
                          branch_digit=i.bank.get("agencia_dv", ""), account=i.bank.get("conta", ""),
                          account_digit=i.bank.get("conta_dv", ""), amount=i.amount) for i in items]
     content, summary = cnab.remessa(
-        bank_code=acc.bank.code, cnpj=inst.cnpj, agreement=acc.agreement, branch=acc.branch,
-        branch_digit=acc.branch_digit, account=acc.account, account_digit=acc.account_digit, company=inst.name,
+        bank_code=acc.bank.code, cnpj=payer_cnpj, agreement=acc.agreement, branch=acc.branch,
+        branch_digit=acc.branch_digit, account=acc.account, account_digit=acc.account_digit, company=payer_name,
         bank_name=acc.bank.name, nsa=acc.next_nsa, payment_date=batch.payment_date, payees=payees,
         service=acc.cnab_service, file_version=acc.cnab_file_version, batch_version=acc.cnab_batch_version)
     f = BankFile.objects.create(institution=inst, account=acc, kind="REMESSA", batch=batch, nsa=acc.next_nsa,
@@ -182,6 +230,15 @@ def _maybe_mark_run_paid(batch: PaymentBatch):
     from apps.folha import services as folha_services
     from apps.folha.models import RunStatus
 
+    if batch.active_run_id:
+        from apps.pessoal.services import mark_paid
+
+        run = batch.active_run
+        positives = run.payslips.filter(net__gt=0).count()
+        paid = PaymentItem.objects.filter(active_payslip__run=run, status=ItemStatus.PAGO).count()
+        if run.status == "FECHADA" and positives and paid >= positives:
+            mark_paid(run, batch.payment_date)
+        return
     run = batch.payroll_run
     if run.status != RunStatus.FECHADA:
         return
@@ -530,6 +587,8 @@ def register_payment(target, *, amount, when: date, fines=ZERO, account: Treasur
         desc = f"Parcela {target.number}/{target.agreement.installments} — termo {target.agreement.number}"
     else:
         raise BusinessRuleError("Tipo de baixa inválido.")
+    if account is not None and account.plan_id is None:
+        raise BusinessRuleError("A conta da folha dos ativos de um órgão não recebe receitas do RPPS.")
     if account is not None and account.plan_id != plan.pk:
         raise BusinessRuleError(f"Segregação de massas: receita do plano {plan.code} não pode ser creditada na conta "
                                 f"do plano {account.plan.code}.")

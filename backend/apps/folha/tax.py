@@ -27,6 +27,21 @@ ZERO = Decimal("0")
 IR_PARAM = "irrf.tabela"
 RATE_PARAM = "folha.aliquota_segurado"
 MARGIN_PARAM = "folha.margem_consignavel"
+INSS_PARAM = "inss.tabela"  # {"faixas": [["1621.00", "0.075"], ..., ["8475.55", "0.14"]], "fonte": "..."}
+
+
+def inss_contribution(table: dict, base: Decimal) -> tuple[Decimal, Decimal]:
+    """Contribuição do segurado empregado ao INSS (RGPS): alíquotas PROGRESSIVAS por faixa (EC 103, art. 28),
+    cada alíquota só sobre a parte da base dentro da sua faixa; a base é limitada ao teto (última faixa).
+    Devolve (contribuição, base considerada)."""
+    faixas = [(D(lim), D(rate)) for lim, rate in table["faixas"]]
+    base = min(max(ZERO, base), faixas[-1][0])
+    total, lower = ZERO, ZERO
+    for lim, rate in faixas:
+        if base > lower:
+            total += (min(base, lim) - lower) * rate
+        lower = lim
+    return q(total), base
 
 
 def q(v) -> Decimal:

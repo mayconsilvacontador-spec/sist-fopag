@@ -113,7 +113,7 @@ def test_leitura_conferencia_e_aplicacao(institution, master, consulta, client_f
 
     job = c.get(f"{URL}/leituras/{jid}/").json()
     titulos = " | ".join(ch["titulo"] for ch in job["conferencias"])
-    assert "CPF igual em 3 documento(s)" in titulos
+    assert "CPF confirmado(a) em 3 documento(s)" in titulos
     assert "CTC conferida" in titulos and "total de proventos confere" in titulos
     assert "Nome diferente" not in titulos  # acento não conta como divergência
     assert any(ch["nivel"] == "aviso" and "não conferido" in ch["titulo"] for ch in job["conferencias"])
@@ -247,9 +247,10 @@ def test_leitura_local_sem_custo(institution, master, client_for, settings):
     # Correção de célula da tabela da CTC (o OCR erra números pequenos) refaz as conferências
     r = c.post(f"{URL}/leituras/{jid}/linha/", {"documento": docs["CTC"]["id"], "indice": 0, "coluna": "faltas",
                                                  "valor": "5"}, format="json")
-    assert r.status_code == 200 and r.json()["corrigido"]
+    # o líquido acompanha (bruto − deduções) e a soma deixa de bater com o total certificado
+    assert r.status_code == 200 and r.json()["corrigido"] and r.json()["liquido"] == 360
     erros = [ch["titulo"] for ch in c.get(f"{URL}/leituras/{jid}/").json()["conferencias"] if ch["nivel"] == "erro"]
-    assert any("conta errada em 2001" in e for e in erros)
+    assert any("soma dos anos diferente" in e for e in erros)
     # imagem da página com o dado destacado
     campo_cpf = next(c_ for c_ in docs["HISTORICO_FUNCIONAL"]["campos"] if c_["chave"] == "pessoa.cpf")
     arq = next(a["id"] for a in job["arquivos"] if a["nome"].startswith("14"))

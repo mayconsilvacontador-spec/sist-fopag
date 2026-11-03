@@ -49,6 +49,11 @@ class ReadingJob(InstitutionScopedModel):
     applied_summary = models.JSONField("o que foi aplicado", default=dict, blank=True)
     concession = models.ForeignKey("concessao.Concession", on_delete=models.PROTECT, null=True, blank=True,
                                    related_name="+", verbose_name="benefício implantado a partir desta leitura")
+    archived = models.BooleanField("arquivada (fora da lista)", default=False)
+    # o processo é só para a Deliberação TCE-RJ 260 ou também para a folha do SIST (escolhida desde a conferência)
+    purpose = models.CharField("finalidade", max_length=10, blank=True,
+                               choices=[("TCE_FOLHA", "Deliberação 260 + folha"), ("TCE", "Só Deliberação 260"),
+                                        ("FOLHA", "Só folha")])
 
     class Meta:
         db_table = "reading_jobs"

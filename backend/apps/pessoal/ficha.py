@@ -206,11 +206,13 @@ def _folha_rows(person, year=None):
     out = []
     for s in qs.prefetch_related("items__rubric"):
         comp = date(s.run.year, s.run.month, 1)
-        base = {"comp": comp, "kind": "MENSAL", "link": s.link, "reg": s.registration, "fonte": "FOLHA",
+        base = {"comp": comp, "kind": "MENSAL" if s.run.kind == "MENSAL" else "DECIMO", "link": s.link, "reg": s.registration, "fonte": "FOLHA",
                 "situacao": s.run.get_status_display()}
         for it in s.items.all():
-            cat = ("CONTRIB_RPPS" if it.rubric and it.rubric.calc == RubricCalc.CONTRIB_RPPS
-                   else "IRRF" if it.rubric and it.rubric.calc == RubricCalc.IRRF
+            calc = it.rubric.calc if it.rubric else ""
+            rpps13 = calc == RubricCalc.CONTRIB_13 and s.link.link_type <= 4 and s.link.regime == "ESTATUTARIO"
+            cat = ("CONTRIB_RPPS" if calc == RubricCalc.CONTRIB_RPPS or rpps13
+                   else "IRRF" if calc in (RubricCalc.IRRF, RubricCalc.IRRF_13)
                    else "INCIDE_RPPS" if it.rubric and it.rubric.inc_rpps and it.kind == "PROVENTO" else "")
             out.append({**base, "code": it.code, "name": it.name, "nature": it.kind, "category": cat, "amount": it.amount})
         out.append({**base, "code": "B-RPPS", "name": "BASE DE CONTRIBUIÇÃO RPPS", "nature": "BASE",

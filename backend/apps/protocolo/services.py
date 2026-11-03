@@ -219,3 +219,30 @@ def generate_national_holidays(institution, year: int) -> int:
            for d, n, k in deadlines.national_holidays(year) if d not in existing]
     Holiday.objects.bulk_create(new)
     return len(new)
+
+
+def process_for(institution, value):
+    """Processo do Protocolo que autoriza um ato da folha: aceita o id ou o número "N/AAAA". Vazio = None."""
+    import re
+
+    from apps.core.exceptions import BusinessRuleError
+
+    from .models import Process
+
+    if value in (None, ""):
+        return None
+    if isinstance(value, Process):
+        p = value
+    else:
+        text = str(value).strip()
+        m = re.fullmatch(r"0*(\d{1,9})\s*/\s*(\d{4})", text)
+        if m:
+            p = Process.objects.filter(institution=institution, number=int(m.group(1)), year=int(m.group(2))).first()
+        else:
+            try:
+                p = Process.objects.filter(institution=institution, pk=text).first()
+            except Exception:  # noqa: BLE001 — id malformado
+                p = None
+    if p is None or p.institution_id != institution.pk:
+        raise BusinessRuleError(f"Processo {value} não encontrado no Protocolo.")
+    return p

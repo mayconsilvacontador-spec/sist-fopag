@@ -92,7 +92,7 @@ PERSON_DOC_BY_NAME = {
 EDITABLE_DATA = {"RESIDENCIA": "endereco", "IDENTIDADE": "identidade"}
 
 SECTOR_ORDER = {s: i for i, s in enumerate(ChecklistSector.values)}
-CLOSED_STAGES = {"IMPLANTADO", "INDEFERIDO", "ANULADO", "DESISTENCIA"}
+CLOSED_STAGES = {"IMPLANTADO", "REGISTRADO", "INDEFERIDO", "ANULADO", "DESISTENCIA"}
 
 
 def ensure_default_templates(institution) -> int:
@@ -173,7 +173,7 @@ def attach(c, item: ChecklistItem, upload, user, data: dict | None = None) -> Ch
     if upload is None:
         raise BusinessRuleError("Selecione o arquivo.")
     if upload.size > MAX_DOCUMENT_BYTES or getattr(upload, "content_type", "") not in ALLOWED_CONTENT_TYPES:
-        raise BusinessRuleError("Envie PDF, JPG ou PNG de até 10 MB.")
+        raise BusinessRuleError("Envie PDF, JPG ou PNG de até 100 MB.")
     content = upload.read()
     sha = hashlib.sha256(content).hexdigest()
     att = Attachment(institution=c.institution, process=c.process,

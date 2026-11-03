@@ -95,7 +95,7 @@ function Dashboard() {
       {data && data.cards.find((c) => c.key === "folha_bruta")?.value == null && (
         <div className="mb-4 rounded-lg border border-info-border bg-info-soft px-4 py-2.5 text-xs text-info">
           Os beneficiários vêm dos benefícios implantados. Os valores da folha aparecem depois que a primeira folha mensal
-          for calculada em <Link href="/folha/folha-mensal" className="font-medium underline">Folha de Benefícios › Folha Mensal</Link>.
+          for calculada em <Link href="/folha/folha-mensal" className="font-medium underline">Folha de Pagamento › Folha mensal de benefícios</Link>.
         </div>
       )}
 

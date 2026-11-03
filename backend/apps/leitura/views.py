@@ -75,7 +75,13 @@ class JobSerializer(serializers.ModelSerializer):
     class Meta:
         model = ReadingJob
         fields = ["id", "title", "engine", "status", "status_display", "person", "person_name", "created_at",
-                  "created_by_name", "applied_at", "andamento", "concession"]
+                  "created_by_name", "applied_at", "andamento", "concession", "archived", "finalidade", "usa_folha"]
+
+    finalidade = serializers.SerializerMethodField()
+    usa_folha = serializers.BooleanField(source="institution.uses_benefit_payroll", read_only=True)
+
+    def get_finalidade(self, o):
+        return o.purpose or ("TCE_FOLHA" if o.institution.uses_benefit_payroll else "TCE")
 
     def get_andamento(self, o):
         return services.progress(o)
@@ -84,13 +90,19 @@ class JobSerializer(serializers.ModelSerializer):
 class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     module_code = "concessao.leitura"
     serializer_class = JobSerializer
-    queryset = ReadingJob.objects.select_related("created_by", "person")
+    queryset = ReadingJob.objects.select_related("created_by", "person", "institution")
     parser_classes = [JSONParser, MultiPartParser, FormParser]
     action_permissions = {"create": "incluir", "ler": "incluir", "campo": "editar", "confirmar_alta": "editar",
                           "linha": "editar", "pagina": "visualizar",
                           "aplicar": "editar", "descartar": "editar", "arquivo": "visualizar", "reler": "incluir",
                           "juntar": "editar", "arquivos": "incluir", "pessoa": "editar", "implantacao": "visualizar",
-                          "implantar": "editar"}
+                          "implantar": "editar", "limpar": "editar", "finalidade": "editar", "manual": "editar", "excluir": "editar"}
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if self.action == "list" and self.request.query_params.get("arquivadas") != "1":
+            qs = qs.filter(archived=False)  # a lista mostra só as leituras não arquivadas (abrir pelo id continua valendo)
+        return qs
 
     def create(self, request, *args, **kwargs):
         job = services.create_job(self.get_institution(), request.data.get("titulo", ""),
@@ -104,7 +116,8 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
                   "paginas": f.pages_total, "paginas_lidas": f.pages_done}
                  for f in job.files.all()]
         return Response({**JobSerializer(job).data, "arquivos": files, "conferencias": job.checks,
-                         "aplicado": job.applied_summary, "tipos": reader.DOC_TYPES})
+                         "aplicado": job.applied_summary, "tipos": reader.DOC_TYPES,
+                         "deliberacao260": services.deliberacao260_coverage(job)})
 
     @action(detail=True, methods=["post"])
     def ler(self, request, pk=None):
@@ -118,6 +131,20 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
                                   confirm=d.get("confirmar") if "confirmar" in d else None,
                                   ignore=d.get("ignorar") if "ignorar" in d else None)
         return Response(c)
+
+    @action(detail=True, methods=["post"])
+    def manual(self, request, pk=None):
+        """Dado não localizado pela leitura: a equipe aponta a página e digita o valor (ou marca um documento)."""
+        d = request.data
+        try:
+            page = int(d.get("pagina") or 0)
+            end = int(d["pagina_final"]) if d.get("pagina_final") else None
+        except (TypeError, ValueError):
+            raise BusinessRuleError("Informe o número da página.")
+        return Response(services.add_manual(self.get_object(), page=page, key=str(d.get("chave") or ""),
+                                            value=str(d.get("valor") or ""), doc_type=str(d.get("tipo") or ""),
+                                            page_end=end, file_id=str(d.get("arquivo") or ""),
+                                            use=str(d.get("uso") or "")))
 
     @action(detail=True, methods=["post"])
     def linha(self, request, pk=None):
@@ -175,6 +202,44 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         job.save(update_fields=["status", "updated_at"])
         log_event("UPDATE", module=services.MODULE, obj=job, object_repr=f"Leitura descartada — {job.title}")
         return Response(JobSerializer(job).data)
+
+    @action(detail=True, methods=["post"])
+    def excluir(self, request, pk=None):
+        """Tira da lista uma leitura que não implantou processo (descartada e arquivada; os PDFs ficam guardados)."""
+        from apps.concessao.exclusao import delete_reading
+
+        return Response(delete_reading(self.get_object(), request.user, (request.data or {}).get("motivo", "")))
+
+    @action(detail=True, methods=["post"])
+    def finalidade(self, request, pk=None):
+        """{finalidade: TCE_FOLHA | TCE} — o processo vai também para a folha ou só para a Deliberação 260."""
+        job = self.get_object()
+        value = str(request.data.get("finalidade") or "")
+        if value not in ("TCE_FOLHA", "TCE", "FOLHA"):
+            raise BusinessRuleError("Finalidade inválida.")
+        if job.concession_id:
+            raise BusinessRuleError("O benefício desta leitura já foi implantado: use 'Incluir na folha' na concessão.")
+        if value in ("TCE_FOLHA", "FOLHA") and not job.institution.uses_benefit_payroll:
+            raise BusinessRuleError("Esta instituição não usa a folha de benefícios do SIST (Administração › Instituição).")
+        job.purpose = value
+        job.save(update_fields=["purpose", "updated_at"])
+        log_event("UPDATE", module=services.MODULE, obj=job, object_repr=f"Finalidade da leitura: {job.get_purpose_display()} — {job.title}")
+        return Response(JobSerializer(job).data)
+
+    @action(detail=False, methods=["post"])
+    def limpar(self, request):
+        """Limpa a lista para começar outro servidor: leituras em aberto viram DESCARTADO e todas ficam arquivadas.
+        Nada é apagado (PDFs e dados continuam guardados; aparecem em ?arquivadas=1)."""
+        qs = self.get_queryset().filter(archived=False)
+        abertas = qs.filter(status__in=[JobStatus.LENDO, JobStatus.CONFERENCIA])
+        n_desc = abertas.count()
+        for job in abertas:
+            log_event("UPDATE", module=services.MODULE, obj=job, object_repr=f"Leitura descartada (limpar lista) — {job.title}")
+        abertas.update(status=JobStatus.DESCARTADO)
+        n = qs.update(archived=True)
+        log_event("UPDATE", module=services.MODULE,
+                  object_repr=f"Lista de leituras limpa: {n} arquivada(s), {n_desc} descartada(s)")
+        return Response({"arquivadas": n, "descartadas": n_desc})
 
     def _file(self, file_id):
         f = self.get_object().files.filter(pk=file_id).first()

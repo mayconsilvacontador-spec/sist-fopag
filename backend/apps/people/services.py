@@ -8,7 +8,7 @@ from apps.core.exceptions import BusinessRuleError
 
 from .models import Address, BankAccount, Dependency, DependencyType, Document
 
-MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 100 * 1024 * 1024  # processo inteiro digitalizado cabe
 ALLOWED_CONTENT_TYPES = {"application/pdf", "image/jpeg", "image/png"}
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 
@@ -64,7 +64,7 @@ def upload_document(person, doc_type: str, uploaded_file, description: str = "")
     if ext not in ALLOWED_EXTENSIONS or content_type not in ALLOWED_CONTENT_TYPES:
         raise BusinessRuleError("Envie arquivos PDF, JPG ou PNG.")
     if uploaded_file.size > MAX_DOCUMENT_BYTES:
-        raise BusinessRuleError("O arquivo excede o limite de 10 MB.")
+        raise BusinessRuleError("O arquivo excede o limite de 100 MB.")
     content = uploaded_file.read()
     if ext == ".pdf" and not content.startswith(b"%PDF"):
         raise BusinessRuleError("O conteúdo do arquivo não é um PDF válido.")

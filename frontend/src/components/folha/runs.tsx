@@ -69,7 +69,7 @@ function Runs({ title, description, statuses, kind, canOpen, tab }: Props) {
 
   return (
     <>
-      <PageHeader title={title} description={description} breadcrumb={[{ label: "Folha de Benefícios" }, { label: title }]}
+      <PageHeader title={title} description={description} breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: title }]}
         actions={allowOpen && <Button onClick={() => setOpening(true)}><Plus /> Abrir folha</Button>} />
       <Card>
         <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2.5">

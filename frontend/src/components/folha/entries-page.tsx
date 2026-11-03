@@ -5,6 +5,7 @@ import useSWR from "swr";
 import { toast } from "sonner";
 import { Loader2, Pencil, Plus, Search } from "lucide-react";
 
+import { ProcessPicker } from "@/components/shared/process-picker";
 import { PersonPicker } from "@/components/people/person-picker";
 import { useSession } from "@/components/providers/session-provider";
 import { EmptyRow, ErrorState, LoadingRows } from "@/components/shared/data-states";
@@ -71,7 +72,7 @@ function Entries({ kind }: { kind: EntryKind }) {
 
   return (
     <>
-      <PageHeader title={cfg.title} description={cfg.description} breadcrumb={[{ label: "Folha de Benefícios" }, { label: cfg.title }]}
+      <PageHeader title={cfg.title} description={cfg.description} breadcrumb={[{ label: "Folha de Pagamento" }, { label: "Benefícios" }, { label: cfg.title }]}
         actions={can(cfg.module, "incluir") && <Button onClick={() => setEditing("new")}><Plus /> Novo</Button>} />
       <Card>
         <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2.5">
@@ -92,7 +93,7 @@ function Entries({ kind }: { kind: EntryKind }) {
             {data?.results.map((e) => (
               <TableRow key={e.id}>
                 <TableCell><div className="font-medium">{e.beneficiary_name}</div><div className="text-2xs text-muted-foreground">{e.beneficiary_cpf} · {e.folha}</div></TableCell>
-                <TableCell className="text-xs"><span className="font-mono">{e.rubric_code}</span> {e.rubric_name}{e.description ? ` — ${e.description}` : ""}{e.contract && <div className="text-2xs text-muted-foreground">{e.contract}</div>}</TableCell>
+                <TableCell className="text-xs"><span className="font-mono">{e.rubric_code}</span> {e.rubric_name}{e.description ? ` — ${e.description}` : ""}{(e.contract || e.process_code) && <div className="text-2xs text-muted-foreground">{e.process_code && <>Processo {e.process_code}{e.contract ? " · " : ""}</>}{e.contract}</div>}</TableCell>
                 {kind === "CONSIGNACAO" && <TableCell className="text-xs">{e.consignee_name}</TableCell>}
                 {kind === "PENSAO_ALIMENTICIA" && <TableCell className="text-xs">{e.alimony_beneficiary_name || "—"}</TableCell>}
                 <TableCell className="text-right tabular">{e.amount ? formatCurrency(e.amount) : `${pct(e.percent)}${e.base ? ` do ${e.base === "LIQUIDO" ? "líquido" : "bruto"}` : ""}`}</TableCell>
@@ -125,6 +126,7 @@ function EntryDialog({ kind, row, onClose, onSaved }: { kind: EntryKind; row: Pa
     end: row?.end?.slice(0, 7) ?? "", installments: row?.installments ? String(row.installments) : "", consignee: row?.consignee ?? "",
     contract: row?.contract ?? "", on_13: row?.on_13 ?? true, active: row?.active ?? true, notes: row?.notes ?? "",
   }));
+  const [process, setProcess] = useState<string | null>(row?.process ?? null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f, v: string | boolean) => setF((s) => ({ ...s, [k]: v }));
@@ -143,7 +145,7 @@ function EntryDialog({ kind, row, onClose, onSaved }: { kind: EntryKind; row: Pa
       start: `${f.start}-01`, end: f.end ? `${f.end}-01` : null,
       installments: f.installments ? Number(f.installments) : null,
       consignee: kind === "CONSIGNACAO" ? f.consignee || null : null,
-      on_13: f.on_13,
+      on_13: f.on_13, process,
     };
     if (!row) body.benefit = benefit!.id;
     if (kind === "PENSAO_ALIMENTICIA" && alimentando) body.alimony_beneficiary = alimentando.id;
@@ -196,7 +198,11 @@ function EntryDialog({ kind, row, onClose, onSaved }: { kind: EntryKind; row: Pa
                   : <PersonPicker value={alimentando} onChange={setAlimentando} />}
               </div>
             )}
-            <FormField label={kind === "PENSAO_ALIMENTICIA" ? "Processo judicial / acordo" : "Contrato / processo"} htmlFor="e-contract"
+            <div className="sm:col-span-2">
+              <div className="mb-1 text-xs font-medium text-foreground/80">Processo do Protocolo que autoriza o lançamento <span className="font-normal text-muted-foreground">(recomendado)</span></div>
+              <ProcessPicker value={process} onChange={setProcess} />
+            </div>
+            <FormField label={kind === "PENSAO_ALIMENTICIA" ? "Processo judicial / acordo" : "Contrato / nº externo"} htmlFor="e-contract"
               required={kind === "PENSAO_ALIMENTICIA"} error={errors.contract}>
               <Input id="e-contract" value={f.contract} onChange={(e) => set("contract", e.target.value)} maxLength={60} />
             </FormField>

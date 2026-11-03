@@ -109,6 +109,8 @@ class Entry(InstitutionScopedModel):
     consignee = models.ForeignKey(Consignee, on_delete=models.PROTECT, null=True, blank=True, related_name="entries",
                                   verbose_name="consignatária")
     contract = models.CharField("contrato / processo judicial", max_length=60, blank=True)
+    process = models.ForeignKey("protocolo.Process", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                verbose_name="processo do Protocolo (ato que autoriza)")
     alimony_beneficiary = models.ForeignKey("people.Person", on_delete=models.PROTECT, null=True, blank=True,
                                             related_name="+", verbose_name="alimentando (pensão alimentícia)")
     on_13 = models.BooleanField("incide também sobre o 13º (pensão alimentícia)", default=True)
@@ -226,3 +228,129 @@ class PayrollItem(InstitutionScopedModel):
         db_table = "payroll_items"
         verbose_name = "item da folha"
         ordering = ["kind", "code"]
+
+
+class ReadjustmentTarget(models.TextChoices):
+    BENEFICIOS = "BENEFICIOS", "Aposentados e pensionistas (valor do benefício)"
+    ATIVOS = "ATIVOS", "Servidores ativos (tabela de vencimentos)"
+
+
+class ReadjustmentStatus(models.TextChoices):
+    SIMULADO = "SIMULADO", "Simulado (a aplicar)"
+    APLICADO = "APLICADO", "Aplicado"
+    CANCELADO = "CANCELADO", "Cancelado"
+
+
+class Readjustment(InstitutionScopedModel):
+    """Reajuste em massa por lei/decreto: percentual sobre um público (plano, paridade, cargo, classe/nível).
+    Simulado primeiro (itens com valor anterior e novo); aplicado com senha — benefício recebe evento REAJUSTE e
+    novo valor, tabela de vencimentos recebe nova vigência (os adicionais em % do vencimento acompanham)."""
+
+    title = models.CharField("descrição", max_length=150)
+    act = models.CharField("lei / decreto", max_length=150)
+    effective = models.DateField("vigência (1º dia do mês)")
+    target = models.CharField("público", max_length=12, choices=ReadjustmentTarget.choices)
+    filters = models.JSONField("filtros", default=dict, blank=True)
+    percent = models.DecimalField("percentual", max_digits=8, decimal_places=4)
+    extend_parity = models.BooleanField("estender aos aposentados/pensionistas com paridade do mesmo cargo", default=False)
+    process = models.ForeignKey("protocolo.Process", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                verbose_name="processo do Protocolo (ato que autoriza)")
+    status = models.CharField("situação", max_length=10, choices=ReadjustmentStatus.choices, default=ReadjustmentStatus.SIMULADO)
+    totals = models.JSONField("totais", default=dict, blank=True)
+    applied_at = models.DateTimeField("aplicado em", null=True, blank=True)
+    applied_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="+", verbose_name="aplicado por")
+
+    class Meta:
+        db_table = "payroll_readjustments"
+        verbose_name = "reajuste em massa"
+        ordering = ["-effective", "-created_at"]
+
+
+class ReadjustmentItem(InstitutionScopedModel):
+    readjustment = models.ForeignKey(Readjustment, on_delete=models.CASCADE, related_name="items", verbose_name="reajuste")
+    benefit = models.ForeignKey("concessao.Benefit", on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    scale = models.ForeignKey("pessoal.SalaryScale", on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    label = models.CharField("quem / o quê", max_length=255)
+    group = models.CharField("grupo", max_length=80, blank=True)
+    old_amount = models.DecimalField("valor anterior", max_digits=15, decimal_places=2)
+    new_amount = models.DecimalField("valor novo", max_digits=15, decimal_places=2)
+
+    class Meta:
+        db_table = "payroll_readjustment_items"
+        verbose_name = "item do reajuste"
+        ordering = ["group", "label"]
+
+
+class DifferenceOrigin(models.TextChoices):
+    REVISAO = "REVISAO", "Revisão administrativa"
+    JUDICIAL = "JUDICIAL", "Decisão judicial"
+    TCE = "TCE", "Determinação do TCE"
+    OUTRA = "OUTRA", "Outra"
+
+
+class DifferenceStatus(models.TextChoices):
+    PENDENTE = "PENDENTE", "A pagar / descontar"
+    PAGA = "PAGA", "Incluída em folha fechada"
+    CANCELADA = "CANCELADA", "Cancelada"
+
+
+class Difference(InstitutionScopedModel):
+    """Diferenças de meses já pagos quando o valor do benefício muda com efeito retroativo (revisão, decisão judicial,
+    TCE) — `diferencas.py`. Mês a mês: pago × devido (com a contribuição de cada mês). A folha da competência `pay_from`
+    em diante inclui o total: ano corrente tributado no mês, anos anteriores como RRA; total negativo = reposição."""
+
+    benefit = models.ForeignKey("concessao.Benefit", on_delete=models.PROTECT, related_name="differences",
+                                verbose_name="benefício")
+    origin = models.CharField("origem", max_length=10, choices=DifferenceOrigin.choices, default=DifferenceOrigin.REVISAO)
+    process = models.ForeignKey("protocolo.Process", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                verbose_name="processo do Protocolo")
+    concession = models.ForeignKey("concessao.Concession", on_delete=models.PROTECT, null=True, blank=True,
+                                   related_name="differences", verbose_name="revisão")
+    reason = models.TextField("motivo / fundamento")
+    start = models.DateField("desde a competência")
+    end = models.DateField("até a competência")
+    old_amount = models.DecimalField("valor anterior (meses sem folha no SIST)", max_digits=15, decimal_places=2,
+                                     null=True, blank=True)
+    new_amount = models.DecimalField("valor devido", max_digits=15, decimal_places=2)
+    months = models.JSONField("memória mês a mês", default=list)
+    total = models.DecimalField("total", max_digits=15, decimal_places=2)
+    contribution_total = models.DecimalField("contribuição sobre as diferenças", max_digits=15, decimal_places=2, default=0)
+    pay_from = models.DateField("incluir na folha a partir de")
+    status = models.CharField("situação", max_length=10, choices=DifferenceStatus.choices, default=DifferenceStatus.PENDENTE)
+    paid_run = models.ForeignKey("folha.PayrollRun", on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+                                 verbose_name="folha em que foi incluída")
+    cancel_reason = models.TextField("motivo do cancelamento", blank=True)
+
+    class Meta:
+        db_table = "payroll_differences"
+        verbose_name = "diferença de benefício"
+        ordering = ["-created_at"]
+
+
+class LegacyPayrollLine(InstitutionScopedModel):
+    """Linha do contracheque do SISTEMA ANTERIOR (folha de benefícios), importada só para a CONFERÊNCIA da folha
+    paralela por beneficiário (`conferencia.py`). Não entra em cálculo, DIPR nem ficha financeira dos ativos."""
+
+    person = models.ForeignKey("people.Person", on_delete=models.PROTECT, related_name="+", verbose_name="beneficiário")
+    benefit = models.ForeignKey("concessao.Benefit", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                verbose_name="benefício")
+    registration = models.CharField("matrícula", max_length=20, blank=True)
+    competence = models.DateField("competência (1º dia do mês)")
+    payroll_kind = models.CharField("folha", max_length=8, default="MENSAL",
+                                    choices=[("MENSAL", "Mensal"), ("DECIMO", "13º salário")])
+    code = models.CharField("código da rubrica (sistema anterior)", max_length=20)
+    name = models.CharField("rubrica", max_length=120)
+    nature = models.CharField("natureza", max_length=8, choices=[("PROVENTO", "Provento"), ("DESCONTO", "Desconto"),
+                                                                 ("BASE", "Base / informativa")])
+    category = models.CharField("classificação", max_length=14, blank=True,
+                                choices=[("", "Outras"), ("CONTRIB_RPPS", "Contribuição previdenciária"), ("IRRF", "IRRF")])
+    amount = models.DecimalField("valor", max_digits=15, decimal_places=2)
+    file_name = models.CharField("arquivo", max_length=255, blank=True)
+
+    class Meta:
+        db_table = "payroll_legacy_lines"
+        verbose_name = "linha da folha do sistema anterior"
+        ordering = ["competence", "person__name", "code"]
+        constraints = [models.UniqueConstraint(fields=["person", "registration", "competence", "payroll_kind", "code"],
+                                               name="uq_legacy_payroll_line")]

@@ -28,7 +28,7 @@ import type { BenefitRow, Concession, ConcessionRow, ConcessionStage, PersonRow,
 
 export const STAGE_VARIANT: Record<ConcessionStage, "default" | "info" | "success" | "warning" | "neutral" | "critical"> = {
   INSTRUCAO: "neutral", ENQUADRADO: "info", CALCULADO: "info", ANALISE_JURIDICA: "warning", CONTROLE_INTERNO: "warning",
-  PRESIDENCIA: "warning", ATO_EMITIDO: "default", PUBLICADO: "default", IMPLANTADO: "success", INDEFERIDO: "critical",
+  PRESIDENCIA: "warning", ATO_EMITIDO: "default", PUBLICADO: "default", IMPLANTADO: "success", REGISTRADO: "success", INDEFERIDO: "critical",
   ANULADO: "critical", SOBRESTADO: "warning", DESISTENCIA: "neutral",
 };
 

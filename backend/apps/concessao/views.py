@@ -81,7 +81,8 @@ class ConcessionViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
     action_permissions = {a: "visualizar" for a in (
         "frame", "calculate", "parcels", "revision", "send", "legal", "compliance", "sign", "reject", "publish",
         "implant", "tce_send", "tce_judgment", "annul", "steps", "documents", "download", "ficha", "comparativo",
-        "suspend", "resume", "withdraw", "checklist", "checklist_attach", "checklist_waive", "checklist_reopen")}
+        "suspend", "resume", "withdraw", "checklist", "checklist_attach", "checklist_waive", "checklist_reopen",
+        "include_payroll", "tce_readiness", "del260", "del260_zip", "del260_extra", "excluir")}
     parser_classes = [JSONParser, MultiPartParser, FormParser]
 
     def get_serializer_class(self):
@@ -187,7 +188,9 @@ class ConcessionViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
         _check(request, c.kind, "calcular")
         return self._ok(services.set_revision(c, amount=request.data.get("amount"), reason=request.data.get("reason", ""),
                                               validity_date=_date(request.data.get("validity_date"), "validity_date"),
-                                              user=request.user))
+                                              user=request.user, origin=request.data.get("origin") or "REVISAO",
+                                              deadline=_date(request.data["deadline"], "deadline")
+                                              if request.data.get("deadline") else None))
 
     @action(detail=True, methods=["post"])
     def send(self, request, pk=None):
@@ -323,6 +326,21 @@ class ConcessionViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
         workflow.implant(c, request.user, password=request.data.get("password", ""))
         return self._ok(c)
 
+    @action(detail=True, methods=["post"], url_path="incluir-folha")
+    def include_payroll(self, request, pk=None):
+        """Concessão registrada só para a Deliberação 260 → benefício na folha do SIST (senha)."""
+        from apps.leitura.implantacao import include_in_payroll
+
+        _need(request, "concessao.implantacao:aprovar", "setor de Folha de Pagamento")
+        return Response(include_in_payroll(request, self.get_object(), request.data))
+
+    @action(detail=True, methods=["get"], url_path="pendencias-tce")
+    def tce_readiness(self, request, pk=None):
+        """O que falta para a Ficha FATIMA / SalContr.txt (Deliberação TCE-RJ 260) sair completa."""
+        from apps.leitura.implantacao import tce_readiness
+
+        return Response({"pendencias": tce_readiness(self.get_object())})
+
     @action(detail=True, methods=["post"], url_path="tce-send")
     def tce_send(self, request, pk=None):
         _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
@@ -365,6 +383,162 @@ class ConcessionViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
                             content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         resp["Content-Disposition"] = f'attachment; filename="{doc.file_name}"'
         return resp
+
+    @action(detail=True, methods=["get"], url_path="deliberacao260")
+    def del260(self, request, pk=None):
+        """Conferência dos arquivos da Deliberação 260 (SIGFIS, leiaute 2014): o que falta, avisos e prévia."""
+        from . import del260
+
+        c = self.get_object()
+        data = del260.build(c)
+        return Response({"faltando": data["faltando"], "avisos": data["avisos"],
+                         "arquivos": {k: v.count("\r\n") for k, v in data["arquivos"].items()},
+                         "modalidade_sugerida": del260.suggested_modality(c), "modalidade": c.tce_modality,
+                         "modalidades": del260.MODALITIES, "ficto_ferias": c.ficto_ferias,
+                         "ficto_licencas": c.ficto_licencas, "acumulacoes": c.acumulacoes,
+                         "previa": {k: v.split("\r\n")[:3] for k, v in data["arquivos"].items()},
+                         "vinculo": del260.link_info(c), "pessoa": str(c.person_id),
+                         "ultima_remuneracao": [{"nome": x.name, "valor": str(x.amount)}
+                                                for x in c.parcels.filter(kind="REMUNERACAO").order_by("created_at", "id")],
+                         "salarios": c.person.contribution_salaries.count()})
+
+    @action(detail=True, methods=["post"])
+    def excluir(self, request, pk=None):
+        """Exclui processo da Deliberação 260 implantado de processo digitalizado (teste/engano): senha + motivo."""
+        from . import exclusao
+
+        _need(request, "concessao.implantacao:aprovar", "quem implanta aposentadorias")
+        d = request.data or {}
+        return Response(exclusao.delete_concession(self.get_object(), request.user, d.get("password", ""), d.get("motivo", "")))
+
+    @action(detail=True, methods=["get"], url_path="deliberacao260/revisao")
+    def del260_review(self, request, pk=None):
+        """Conferência passo a passo com as críticas do FATIMA (erros e alertas do manual)."""
+        from . import del260_review
+
+        return Response(del260_review.review(self.get_object()))
+
+    @action(detail=True, methods=["post"], url_path="deliberacao260/preencher")
+    def del260_prefill(self, request, pk=None):
+        """Preenche o que estiver vazio com os dados do processo lido (Passo 0) e devolve a conferência."""
+        from django.db import transaction
+
+        from . import del260, del260_review
+
+        _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
+        with transaction.atomic():
+            done = del260.prefill_from_reading(self.get_object(), request.user)
+        return Response({"preenchido": done, **del260_review.review(self.get_object())})
+
+    @action(detail=True, methods=["post"], url_path="deliberacao260/passo")
+    def del260_step(self, request, pk=None):
+        """Grava os dados de um passo da Deliberação 260 e devolve a conferência atualizada."""
+        from django.db import transaction
+
+        from . import del260_review
+
+        _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
+        c = self.get_object()
+        with transaction.atomic():
+            del260_review.save_step(c, request.user, request.data or {})
+        return Response(del260_review.review(self.get_object()))
+
+    @action(detail=True, methods=["get", "post"], url_path="deliberacao260/ultima-remuneracao")
+    def del260_last_pay(self, request, pk=None):
+        """GET: contracheques da época de atividade lidos no processo; POST {parcelas, origem}: grava o UltRemun."""
+        from django.db import transaction
+
+        from . import del260
+
+        c = self.get_object()
+        if request.method == "GET":
+            return Response({"contracheques": del260.active_payslips(c)})
+        _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
+        with transaction.atomic():
+            n = del260.set_last_remuneration(c, request.user, request.data.get("parcelas") or [],
+                                             str(request.data.get("origem") or ""),
+                                             str(request.data.get("competencia") or ""))
+        return Response({"parcelas": n})
+
+    @action(detail=True, methods=["post"], url_path="deliberacao260/completar")
+    def del260_complete(self, request, pk=None):
+        """Completa o que impede gerar os arquivos: vínculo do servidor e códigos SIGFIS (unidade gestora e órgão)."""
+        from django.db import transaction
+
+        from apps.audit.services import log_event
+        from apps.cadastros.models import Organ
+
+        from . import del260
+
+        _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
+        c, d = self.get_object(), request.data
+        with transaction.atomic():
+            ug = "".join(ch for ch in str(d.get("sigfis_ug") or "") if ch.isdigit())[:4]
+            if ug and ug != c.institution.sigfis_code:
+                _need(request, "admin.instituicao:editar", "quem administra a instituição")
+                inst, old = c.institution, c.institution.sigfis_code
+                inst.sigfis_code = ug
+                inst.save(update_fields=["sigfis_code", "updated_at"])
+                log_event("UPDATE", module="admin.instituicao", obj=inst, object_repr=f"Código SIGFIS — {inst.short_name}",
+                          old={"sigfis_code": old}, new={"sigfis_code": ug})
+            if d.get("vinculo") or d.get("orgao"):
+                del260.attach_link(c, request.user, d)
+            org = "".join(ch for ch in str(d.get("sigfis_orgao") or "") if ch.isdigit())[:4]
+            c.refresh_from_db()
+            if org and c.link_id and not c.link.organ.sigfis_code:
+                _need(request, "cadastros.orgaos:editar", "quem cadastra os órgãos")
+                o = Organ.objects.get(pk=c.link.organ_id)
+                o.sigfis_code = org
+                o.save(update_fields=["sigfis_code", "updated_at"])
+                log_event("UPDATE", module="cadastros.orgaos", obj=o, object_repr=f"Código SIGFIS — {o.name}",
+                          old={"sigfis_code": ""}, new={"sigfis_code": org})
+        return Response({"ok": True, "faltando": del260.build(self.get_object())["faltando"]})
+
+    @action(detail=True, methods=["get"], url_path="deliberacao260/zip")
+    def del260_zip(self, request, pk=None):
+        from apps.audit.services import log_event
+
+        from . import del260
+
+        c = self.get_object()
+        content, name, data = del260.zip_bytes(c)
+        log_event("EXPORT", module="concessao.tce", obj=c, object_repr=f"Arquivos da Deliberação 260 — {c.process.code}",
+                  extra={"arquivos": list(data["arquivos"])})
+        resp = HttpResponse(content, content_type="application/zip")
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+        return resp
+
+    @action(detail=True, methods=["post"], url_path="deliberacao260/dados")
+    def del260_extra(self, request, pk=None):
+        """Dados que não vêm do cadastro: modalidade do TCE, tempo ficto e acumulações."""
+        from apps.audit.services import log_event
+
+        from . import del260
+
+        _need(request, "concessao.tce:editar", "setor de COMPREV/TCE")
+        c, d = self.get_object(), request.data
+        mod = str(d.get("modalidade") or "")
+        if mod and mod not in del260.MODALITIES:
+            raise serializers.ValidationError("Modalidade inválida (01 a 09).")
+
+        def rows(key, fields):
+            out = []
+            for r in d.get(key) or []:
+                if isinstance(r, dict) and any(r.get(f) for f in fields):
+                    out.append({f: str(r.get(f) or "").strip()[:60] for f in fields})
+            return out[:50]
+
+        old = {"modalidade": c.tce_modality, "ficto_ferias": c.ficto_ferias, "ficto_licencas": c.ficto_licencas,
+               "acumulacoes": c.acumulacoes}
+        c.tce_modality = mod
+        c.ficto_ferias = rows("ficto_ferias", ["competencia"])
+        c.ficto_licencas = rows("ficto_licencas", ["inicio", "fim", "periodos", "premio_dias"])
+        c.acumulacoes = rows("acumulacoes", ["orgao", "matricula", "municipio", "cargo"])
+        c.save(update_fields=["tce_modality", "ficto_ferias", "ficto_licencas", "acumulacoes", "updated_at"])
+        log_event("UPDATE", module="concessao.tce", obj=c, object_repr=f"Dados da Deliberação 260 — {c.process.code}",
+                  old=old, new={"modalidade": c.tce_modality, "ficto_ferias": c.ficto_ferias,
+                                "ficto_licencas": c.ficto_licencas, "acumulacoes": c.acumulacoes})
+        return Response({"ok": True})
 
     @action(detail=True, methods=["get"])
     def ficha(self, request, pk=None):

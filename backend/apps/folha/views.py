@@ -167,7 +167,8 @@ class PayrollRunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
     queryset = PayrollRun.objects.select_related("competence", "payroll_group", "checked_by", "closed_by").all()
     filterset_fields = ["status", "kind", "payroll_group", "competence__year"]
     action_permissions = {a: "visualizar" for a in ("create", "calculate", "check", "close", "reopen", "pay",
-                                                     "excluir", "entries", "comparison", "summary", "credit")}
+                                                     "excluir", "entries", "comparison", "summary", "credit",
+                                                     "conferencia_anterior", "importar_anterior", "modelo_anterior")}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -265,6 +266,40 @@ class PayrollRunViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Re
             raise PermissionDenied("Você não possui permissão para exportar a relação de crédito.")
         return Response(services.credit_list(self.get_object()))
 
+    @action(detail=True, methods=["get"], url_path="conferencia-anterior")
+    def conferencia_anterior(self, request, pk=None):
+        """Folha paralela: cada beneficiário no SIST × contracheque do sistema anterior (`conferencia.py`)."""
+        from . import conferencia
+
+        _require(request, "folha.conferencia:visualizar")
+        return Response(conferencia.compare(self.get_object()))
+
+    @action(detail=False, methods=["get"], url_path="modelo-anterior")
+    def modelo_anterior(self, request):
+        from django.http import HttpResponse
+
+        from . import conferencia
+
+        _require(request, "folha.conferencia:visualizar")
+        resp = HttpResponse(conferencia.template_xlsx(),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="SIST_contracheques_sistema_anterior.xlsx"'
+        return resp
+
+    @action(detail=False, methods=["post"], url_path="importar-anterior")
+    def importar_anterior(self, request):
+        """multipart file [+ confirmar=1]: contracheques do sistema anterior (só para conferência)."""
+        from . import conferencia
+
+        _require(request, "folha.conferencia:aprovar")
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise BusinessRuleError("Selecione a planilha do sistema anterior.")
+        if upload.size > 30 * 1024 * 1024:
+            raise BusinessRuleError("Arquivo maior que 30 MB.")
+        return Response(conferencia.import_lines(self.get_institution(), upload.read(), upload.name,
+                                                 apply=str(request.data.get("confirmar")) in ("1", "true")))
+
 
 class PayslipViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     """Contracheques (folhas calculadas). ?beneficiary=&run="""
@@ -322,3 +357,252 @@ class IncomeReportView(InstitutionScopedMixin, APIView):
         except (TypeError, ValueError):
             raise serializers.ValidationError({"year": "Ano inválido."})
         return Response(services.income_report(inst, person, year))
+
+
+class PayrollReportView(InstitutionScopedMixin, APIView):
+    """GET ?ano&mes&grupo=APOSENTADORIA|PENSAO|ATIVOS&plano=&formato=pdf — folha processada (analítica + resumos)."""
+
+    module_code = "folha.relatorios"
+
+    def get(self, request):
+        from django.http import HttpResponse
+
+        from apps.audit.services import log_event
+
+        from . import relatorio_folha
+
+        p = request.query_params
+        grupo = p.get("grupo", "")
+        if grupo == "ATIVOS" and not has_perm(request, "ativos.folha:visualizar"):
+            raise PermissionDenied("Sem permissão para ver a Folha de Ativos.")
+        try:
+            year, month = int(p.get("ano")), int(p.get("mes"))
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({"mes": "Informe a competência (mês e ano)."})
+        inst = self.get_institution()
+        data = relatorio_folha.collect(inst, year, month, grupo, p.get("plano", ""))
+        if p.get("formato") == "pdf":
+            if not has_perm(request, "folha.relatorios:exportar"):
+                raise PermissionDenied("Gerar o PDF exige a permissão de exportar relatórios da folha.")
+            content = relatorio_folha.pdf(inst, data)
+            log_event("EXPORT", module="folha.relatorios",
+                      object_repr=f"Folha processada {month:02d}/{year} — {data['grupo_nome']} — {data['plano_nome']}",
+                      extra={"registros": len(data["blocos"])})
+            resp = HttpResponse(content, content_type="application/pdf")
+            name = f"Folha_{data['grupo_nome']}_{data['plano'] or 'todos'}_{month:02d}-{year}.pdf".replace(" ", "_")
+            resp["Content-Disposition"] = f'attachment; filename="{name}"'
+            return resp
+        data["blocos"] = data["blocos"][:0]  # na tela só os resumos (a analítica completa vai no PDF)
+        return Response({k: _jsonable(v) for k, v in data.items()})
+
+
+def _jsonable(v):
+    from decimal import Decimal
+
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, dict):
+        return {k: _jsonable(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, date):
+        return v.isoformat()
+    return v
+
+
+class ImpactSimulationView(InstitutionScopedMixin, APIView):
+    """POST {publico, planos, paridade, cargo, classe, percentuais} — simulação de impacto (nada é gravado)."""
+
+    module_code = "folha.simulacao"
+    action_permissions = {"POST": "visualizar"}
+
+    def post(self, request):
+        from apps.audit.services import log_event
+
+        from . import reajuste
+
+        data = reajuste.simulate(self.get_institution(), request.data or {})
+        log_event("CALCULATE", module="folha.simulacao", object_repr="Simulação de impacto de reajuste",
+                  extra={k: request.data.get(k) for k in ("publico", "planos", "paridade", "cargo", "classe", "percentuais")})
+        return Response(data)
+
+
+class ReadjustmentViewSet(InstitutionScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """Reajuste em massa: criar (simulado, com a lista), aplicar (senha) ou cancelar."""
+
+    module_code = "folha.reajuste"
+    action_permissions = {"create": "incluir", "aplicar": "aprovar", "cancelar": "excluir"}
+
+    def get_queryset(self):
+        from .models import Readjustment
+
+        return Readjustment.objects.filter(institution=self.get_institution())
+
+    @staticmethod
+    def _out(r, items=False):
+        d = {"id": str(r.pk), "titulo": r.title, "ato": r.act, "vigencia": r.effective.isoformat(), "alvo": r.target,
+             "alvo_display": r.get_target_display(), "filtros": r.filters, "percentual": str(r.percent),
+             "estender_paridade": r.extend_parity, "situacao": r.status, "situacao_display": r.get_status_display(),
+             "totais": r.totals, "aplicado_em": r.applied_at, "criado_em": r.created_at,
+             "processo": str(r.process_id or ""), "processo_codigo": r.process.code if r.process_id else ""}
+        if items:
+            d["itens"] = [{"grupo": i.group, "descricao": i.label, "anterior": str(i.old_amount), "novo": str(i.new_amount)}
+                          for i in r.items.all()[:2000]]
+        return d
+
+    def list(self, request, *args, **kwargs):
+        return Response([self._out(r) for r in self.get_queryset()[:100]])
+
+    def retrieve(self, request, *args, **kwargs):
+        return Response(self._out(self.get_object(), items=True))
+
+    def create(self, request, *args, **kwargs):
+        from . import reajuste
+
+        r = reajuste.create(self.get_institution(), request.user, request.data or {})
+        return Response(self._out(r, items=True), status=201)
+
+    @action(detail=True, methods=["post"])
+    def aplicar(self, request, pk=None):
+        from apps.concessao.workflow import confirm_password
+
+        from . import reajuste
+
+        confirm_password(request.user, request.data.get("password", ""))
+        return Response(self._out(reajuste.apply(self.get_object(), request.user), items=True))
+
+    @action(detail=True, methods=["post"])
+    def cancelar(self, request, pk=None):
+        from apps.audit.services import log_event
+
+        r = self.get_object()
+        if r.status != "SIMULADO":
+            raise BusinessRuleError("Só o reajuste ainda não aplicado pode ser cancelado.")
+        r.status = "CANCELADO"
+        r.save(update_fields=["status", "updated_at"])
+        log_event("CANCEL", module="folha.reajuste", obj=r, object_repr=f"Reajuste cancelado — {r.title}")
+        return Response(self._out(r))
+
+
+class BirthdayBonusViewSet(InstitutionScopedMixin, viewsets.ViewSet):
+    """Abono aniversário (`abono.py`). GET ?ano&mes = configuração + beneficiários; POST configurar/ {valor, lei,
+    rubrica, publico, vigencia}; POST conceder/ {beneficio, processo, ano} = lançamento no mês do aniversário."""
+
+    module_code = "folha.diferencas"
+    action_permissions = {"list": "visualizar", "configurar": "editar", "conceder": "incluir"}
+
+    def list(self, request):
+        from django.utils import timezone
+
+        from . import abono
+
+        p = request.query_params
+        try:
+            year = int(p.get("ano") or timezone.localdate().year)
+            month = int(p["mes"]) if p.get("mes") else None
+        except ValueError:
+            raise BusinessRuleError("Competência inválida.")
+        return Response(abono.candidates(self.get_institution(), year, month))
+
+    @action(detail=False, methods=["post"])
+    def configurar(self, request):
+        from . import abono
+
+        return Response(abono.configure(self.get_institution(), request.data or {}))
+
+    @action(detail=False, methods=["post"])
+    def conceder(self, request):
+        from apps.concessao.models import Benefit
+
+        from . import abono
+
+        d, inst = request.data or {}, self.get_institution()
+        b = Benefit.objects.filter(institution=inst, pk=d.get("beneficio")).select_related("beneficiary", "payroll_group").first()
+        if b is None:
+            raise BusinessRuleError("Escolha o benefício.")
+        try:
+            year = int(d.get("ano"))
+        except (TypeError, ValueError):
+            raise BusinessRuleError("Informe o ano do aniversário.")
+        return Response(abono.grant(inst, b, d.get("processo"), year), status=201)
+
+
+class DifferenceViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    """Diferenças de benefício com efeito retroativo (`diferencas.py`): GET (?beneficio=), POST simular/ (nada é
+    gravado), POST (grava: entra na próxima folha aberta), POST <id>/cancelar/ {justification}."""
+
+    module_code = "folha.retroativos"
+    action_permissions = {"simular": "calcular", "create": "incluir", "cancelar": "excluir"}
+
+    def get_queryset(self):
+        from .models import Difference
+
+        qs = (Difference.objects.filter(institution=self.get_institution())
+              .select_related("benefit__beneficiary", "process", "paid_run__competence"))
+        if self.request.query_params.get("beneficio"):
+            qs = qs.filter(benefit=self.request.query_params["beneficio"])
+        return qs
+
+    @staticmethod
+    def _out(d):
+        return {"id": str(d.pk), "beneficio": str(d.benefit_id), "beneficiario": d.benefit.beneficiary.name,
+                "origem": d.origin, "origem_display": d.get_origin_display(), "processo": d.process.code if d.process_id else "",
+                "processo_id": str(d.process_id or ""), "motivo": d.reason, "inicio": f"{d.start:%m/%Y}", "fim": f"{d.end:%m/%Y}",
+                "valor_novo": str(d.new_amount), "valor_anterior": str(d.old_amount) if d.old_amount is not None else None,
+                "total": str(d.total), "contribuicao": str(d.contribution_total), "incluir_em": f"{d.pay_from:%m/%Y}",
+                "situacao": d.status, "situacao_display": d.get_status_display(),
+                "folha": str(d.paid_run.competence) if d.paid_run_id else "", "meses": d.months,
+                "criado_em": d.created_at, "revisao": str(d.concession_id or "")}
+
+    def list(self, request, *args, **kwargs):
+        page = self.paginate_queryset(self.get_queryset())
+        return self.get_paginated_response([self._out(d) for d in page])
+
+    def retrieve(self, request, *args, **kwargs):
+        return Response(self._out(self.get_object()))
+
+    def _benefit(self, d):
+        from apps.concessao.models import Benefit
+
+        b = Benefit.objects.filter(institution=self.get_institution(), pk=d.get("beneficio")).first()
+        if b is None:
+            raise BusinessRuleError("Escolha o benefício.")
+        return b
+
+    @action(detail=False, methods=["post"])
+    def simular(self, request):
+        from . import diferencas
+
+        d = request.data or {}
+        return Response(diferencas.compute(self._benefit(d), new_amount=_money(d.get("valor_novo")), start=d.get("inicio"),
+                                           end=d.get("fim") or None, old_amount=_money(d.get("valor_anterior"))))
+
+    def create(self, request, *args, **kwargs):
+        from . import diferencas
+
+        d = request.data or {}
+        obj = diferencas.create(self._benefit(d), new_amount=_money(d.get("valor_novo")), start=d.get("inicio"),
+                                end=d.get("fim") or None, old_amount=_money(d.get("valor_anterior")),
+                                origin=d.get("origem") or "REVISAO", reason=d.get("motivo", ""), process=d.get("processo"))
+        return Response(self._out(obj), status=201)
+
+    @action(detail=True, methods=["post"])
+    def cancelar(self, request, pk=None):
+        from . import diferencas
+
+        return Response(self._out(diferencas.cancel(self.get_object(), (request.data or {}).get("justification", ""))))
+
+
+def _money(v):
+    """Aceita 1.234,56 ou 1234.56; vazio = None."""
+    s = str(v or "").strip()
+    if not s:
+        return None
+    if "," in s:
+        s = s.replace(".", "").replace(",", ".")
+    try:
+        from decimal import Decimal
+
+        return Decimal(s)
+    except Exception:  # noqa: BLE001
+        raise BusinessRuleError(f"Valor inválido: {v}")

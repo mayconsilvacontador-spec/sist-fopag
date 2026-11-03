@@ -4,11 +4,17 @@
  * Abas de navegação (como no navegador): cada tela aberta vira uma aba; clicar troca de tela, o "x" (ou o botão
  * do meio do mouse) fecha. As abas e a posição de rolagem de cada uma ficam guardadas neste navegador.
  *
- * Observação: ao trocar de aba a tela é remontada (o Next.js não mantém telas ocultas vivas); os dados voltam
- * do cache na hora, mas texto digitado e não salvo em um formulário se perde.
+ * Abas VIVAS: a tela de cada aba aberta continua montada (só fica escondida) — ao voltar, ela está exatamente como
+ * foi deixada (formulário preenchido, item aberto, rolagem). Para isso cada aba guarda o seu pedaço da árvore de rotas
+ * do Next.js ("congelado": LayoutRouterContext + caminho/parâmetros da própria aba), o mesmo recurso usado para
+ * animações de saída de página no App Router. Fechar a aba descarta a tela. Recarregar o navegador começa de novo.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { LayoutRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import {
+  PathnameContext, PathParamsContext, SearchParamsContext,
+} from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { ChevronRight, Home, PanelLeft, X, XSquare } from "lucide-react";
 
 import { useAppState } from "@/components/providers/app-state";
@@ -18,6 +24,14 @@ import { cn } from "@/lib/utils";
 
 type Tab = { href: string; title: string };
 type Ctx = { setTitle: (title: string) => void };
+/** O que cada aba guarda para continuar viva enquanto outra está à frente. */
+type Frozen = {
+  node: React.ReactNode;
+  layout: React.ContextType<typeof LayoutRouterContext>;
+  pathname: React.ContextType<typeof PathnameContext>;
+  search: React.ContextType<typeof SearchParamsContext>;
+  params: React.ContextType<typeof PathParamsContext>;
+};
 
 const TabsContext = createContext<Ctx>({ setTitle: () => undefined });
 const MAX_TABS = 15;
@@ -108,16 +122,34 @@ export function PageTabsProvider({ userId, children }: { userId: string; childre
   }, [href, pathname, ready, userId]);
 
   const activeKey = tabKey(href);
-  const setTitle = useCallback((title: string) => {
-    titles.current[activeKey] = title;
+  // cada tela dá título à SUA aba (as telas escondidas não mexem no título da aba da frente)
+  const setTitleFor = useCallback((key: string, title: string) => {
+    titles.current[key] = title;
     setTabs((ts) => {
-      const key = activeKey;
       if (!ts.some((t) => tabKey(t.href) === key && t.title !== title)) return ts;
       const next = ts.map((t) => (tabKey(t.href) === key ? { ...t, title } : t));
       save(userId, next);
       return next;
     });
-  }, [userId, activeKey]);
+  }, [userId]);
+  const ctxs = useRef<Record<string, Ctx>>({});
+  const ctxFor = (key: string) => (ctxs.current[key] ??= { setTitle: (t: string) => setTitleFor(key, t) });
+
+  // telas vivas: a da frente acompanha a rota atual; as outras ficam como estavam
+  const layout = useContext(LayoutRouterContext);
+  const pathCtx = useContext(PathnameContext);
+  const searchCtx = useContext(SearchParamsContext);
+  const paramsCtx = useContext(PathParamsContext);
+  const pages = useRef(new Map<string, Frozen>());
+  pages.current.set(activeKey, { node: children, layout, pathname: pathCtx, search: searchCtx, params: paramsCtx });
+  if (ready) {
+    for (const k of Array.from(pages.current.keys())) {
+      if (k !== activeKey && !tabs.some((t) => tabKey(t.href) === k)) {
+        pages.current.delete(k); // aba fechada: a tela é descartada
+        delete ctxs.current[k];
+      }
+    }
+  }
 
   const close = (h: string) => {
     const i = tabs.findIndex((t) => t.href === h);
@@ -137,7 +169,7 @@ export function PageTabsProvider({ userId, children }: { userId: string; childre
   };
 
   return (
-    <TabsContext.Provider value={{ setTitle }}>
+    <>
       <div className="sticky top-[var(--topbar-height)] z-10 flex items-center gap-2 border-b bg-card px-3 pt-1.5 print:hidden">
         <button type="button" onClick={() => setCollapsed(!collapsed)} title={collapsed ? "Expandir menu" : "Recolher menu"}
           aria-label={collapsed ? "Expandir menu" : "Recolher menu"}
@@ -177,7 +209,19 @@ export function PageTabsProvider({ userId, children }: { userId: string; childre
           </button>
         )}
       </div>
-      {children}
-    </TabsContext.Provider>
+      {Array.from(pages.current.entries()).map(([k, pg]) => (
+        <div key={k} className={k === activeKey ? "flex flex-1 flex-col" : "hidden"} aria-hidden={k !== activeKey || undefined}>
+          <LayoutRouterContext.Provider value={pg.layout}>
+            <PathnameContext.Provider value={pg.pathname}>
+              <SearchParamsContext.Provider value={pg.search}>
+                <PathParamsContext.Provider value={pg.params}>
+                  <TabsContext.Provider value={ctxFor(k)}>{pg.node}</TabsContext.Provider>
+                </PathParamsContext.Provider>
+              </SearchParamsContext.Provider>
+            </PathnameContext.Provider>
+          </LayoutRouterContext.Provider>
+        </div>
+      ))}
+    </>
   );
 }

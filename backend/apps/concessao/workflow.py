@@ -32,7 +32,7 @@ from apps.core.exceptions import BusinessRuleError
 
 from . import checklist, documents
 from .models import (
-    STEP_ROLE, Concession, ConcessionKind, ConcessionStep, DocumentKind, Stage, StepAction, TceResult,
+    FINAL_STAGES, STEP_ROLE, Concession, ConcessionKind, ConcessionStep, DocumentKind, Stage, StepAction, TceResult,
 )
 
 SEGREGATION_PARAM = "concessao.segregacao_funcoes"
@@ -441,7 +441,7 @@ def withdraw(c: Concession, user, *, reason: str, request_attached: bool, passwo
 
 @transaction.atomic
 def tce_send(c: Concession, user, *, sent_date: date, reference: str) -> Concession:
-    _require(c, Stage.IMPLANTADO)
+    _require(c, *FINAL_STAGES)
     c.tce_sent_date, c.tce_reference = sent_date, reference.strip()[:60]
     c.save(update_fields=["tce_sent_date", "tce_reference", "updated_at"])
     record(c, user, StepAction.ENVIO_TCE, stage_from=c.stage, data={"data": sent_date.isoformat(), "processo": reference})
@@ -452,7 +452,7 @@ def tce_send(c: Concession, user, *, sent_date: date, reference: str) -> Concess
 
 @transaction.atomic
 def tce_judgment(c: Concession, user, *, result: str, result_date: date, notes: str) -> Concession:
-    _require(c, Stage.IMPLANTADO)
+    _require(c, *FINAL_STAGES)
     if not c.tce_sent_date:
         raise BusinessRuleError("Registre antes o envio ao TCE-RJ.")
     if result not in TceResult.values:
@@ -479,7 +479,7 @@ def annul(c: Concession, user, *, number: str, act_date: date, password: str) ->
     from .models import BenefitEventKind, BenefitStatus
     from .services import event
 
-    _require(c, Stage.IMPLANTADO)
+    _require(c, *FINAL_STAGES)
     if c.tce_result != TceResult.ILEGAL:
         raise BusinessRuleError("A anulação exige julgamento ILEGAL do TCE-RJ registrado.")
     check_segregation(c, user, "PRESIDENCIA")

@@ -153,6 +153,9 @@ def calculate(run: PayrollRun) -> PayrollRun:
     if run.status not in EDITABLE:
         raise BusinessRuleError(f"Folha {run.get_status_display().lower()} não pode ser recalculada. "
                                 "Para corrigir, reabra a folha (com justificativa).")
+    from .models import Difference
+
+    Difference.objects.filter(paid_run=run, status="PENDENTE").update(paid_run=None)  # recálculo escolhe de novo
     ctx = engine.Context(run)
     slips = engine.calculate_decimo(ctx) if run.kind == RunKind.DECIMO else engine.calculate_monthly(ctx)
     run.entries.all().delete()
@@ -220,8 +223,12 @@ def close(run: PayrollRun, user) -> PayrollRun:
             e.active = False
         e.save(update_fields=["paid_installments", "active", "updated_at"])
         effects.append({"entry": str(e.pk), "finished": finished})
+    from .models import Difference
+
+    paid_diffs = [str(pk) for pk in Difference.objects.filter(paid_run=run, status="PENDENTE").values_list("pk", flat=True)]
+    Difference.objects.filter(pk__in=paid_diffs).update(status="PAGA")
     run.status, run.closed_by, run.closed_at = RunStatus.FECHADA, user, timezone.now()
-    run.close_effects = {"parcelas": effects}
+    run.close_effects = {"parcelas": effects, "diferencas": paid_diffs}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("CLOSE", module="folha.fechamento", obj=run, object_repr=str(run))
     return run
@@ -246,6 +253,9 @@ def reopen(run: PayrollRun, justification: str) -> PayrollRun:
             if eff.get("finished"):
                 e.active = True
             e.save(update_fields=["paid_installments", "active", "updated_at"])
+    from .models import Difference
+
+    Difference.objects.filter(pk__in=(run.close_effects or {}).get("diferencas", [])).update(status="PENDENTE")
     run.status, run.closed_by, run.closed_at, run.close_effects = RunStatus.CONFERIDA, None, None, {}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("REOPEN", module="folha.reabertura", obj=run, object_repr=str(run), justification=justification)

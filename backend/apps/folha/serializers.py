@@ -29,7 +29,8 @@ class ConsigneeSerializer(ScopedSerializer):
 
 
 class EntrySerializer(ScopedSerializer):
-    scoped_fks = ("benefit", "consignee", "alimony_beneficiary")
+    scoped_fks = ("benefit", "consignee", "alimony_beneficiary", "process")
+    process_code = serializers.CharField(source="process.code", read_only=True, default="")
     beneficiary_name = serializers.CharField(source="benefit.beneficiary.name", read_only=True)
     beneficiary_cpf = serializers.SerializerMethodField()
     folha = serializers.CharField(source="benefit.payroll_group.code", read_only=True)

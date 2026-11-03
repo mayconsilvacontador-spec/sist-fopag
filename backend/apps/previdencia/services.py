@@ -120,7 +120,60 @@ def _parse_money(v: str) -> Decimal:
         raise ValueError(f"valor inválido: {v!r}")
 
 
+def _xlsx_rows(content: bytes) -> list[list[str]]:
+    """Planilha Excel: aba SALARIOS (ou a primeira); datas viram mm/aaaa e números ficam com ponto decimal."""
+    import openpyxl
+
+    wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+    ws = wb["SALARIOS"] if "SALARIOS" in wb.sheetnames else wb.worksheets[0]
+    out = []
+    for row in ws.iter_rows(values_only=True):
+        cells = []
+        for v in row:
+            if isinstance(v, (datetime, date)):
+                cells.append(f"{v.month:02d}/{v.year}")
+            elif isinstance(v, float):
+                cells.append(f"{Decimal(str(v)):.2f}")
+            else:
+                cells.append("" if v is None else str(v).strip())
+        out.append(cells)
+    return out
+
+
+def salaries_template_xlsx() -> bytes:
+    """Modelo para importar os salários de contribuição de UMA pessoa (ficha financeira, histórico da origem...)."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "SALARIOS"
+    ws.append(["COMPETENCIA", "SALARIO_CONTRIBUICAO", "REGIME", "VINCULO_ORIGEM"])
+    ws.append(["07/1994", "350,26", "RPPS", "Prefeitura (exemplo — apague esta linha)"])
+    for c in ws[1]:
+        c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="7A1F2B")
+    for col, w in zip("ABCD", (14, 22, 10, 40)):
+        ws.column_dimensions[col].width = w
+    help_ = wb.create_sheet("LEIA-ME")
+    for line in (
+        "Salários de contribuição de UMA pessoa (a pessoa é escolhida na tela antes de importar).",
+        "COMPETENCIA: mês/ano (07/1994, 07-1994 ou data). Só a partir de 07/1994 (Deliberação TCE-RJ 260 / média).",
+        "SALARIO_CONTRIBUICAO: base de contribuição do mês, em reais (1.234,56 ou 1234.56). Sem atualização monetária:",
+        "    o sistema aplica os fatores de correção na média e o SalContr.txt leva o valor como está.",
+        "REGIME: RPPS (padrão) ou RGPS. VINCULO_ORIGEM: opcional (órgão/empresa de origem).",
+        "Competência que já existe (mesmo regime e vínculo) é ATUALIZADA; as demais são incluídas.",
+        "Fonte: ficha financeira ou histórico de contribuições do órgão de origem — confira com o documento.",
+    ):
+        help_.append([line])
+    help_.column_dimensions["A"].width = 120
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def _rows(content: bytes):
+    if content[:2] == b"PK":  # .xlsx
+        return _xlsx_rows(content)
     text = None
     for enc in ("utf-8-sig", "cp1252"):
         try:
@@ -135,7 +188,8 @@ def _rows(content: bytes):
 @transaction.atomic
 def import_salaries(person, content: bytes) -> dict:
     """
-    CSV: competencia;valor[;regime][;vinculo]  (cabeçalho opcional; regime RPPS/RGPS, padrão RPPS).
+    CSV ou Excel (modelo `salaries_template_xlsx`): competencia;valor[;regime][;vinculo] (cabeçalho opcional;
+    regime RPPS/RGPS, padrão RPPS).
     Competência repetida (mesmo regime e vínculo) é atualizada.
     """
     rows = _rows(content)
