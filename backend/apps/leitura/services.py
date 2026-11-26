@@ -122,7 +122,7 @@ def _decorate(rf: ReadingFile, data: dict) -> dict:
     return data
 
 
-LOCAL_PAGES_PER_CALL = 4  # páginas lidas EM PARALELO por chamada (~5 s por página); a tela mostra o andamento
+LOCAL_PAGES_PER_CALL = 6  # páginas lidas EM PARALELO por chamada (~5 s por página); a tela mostra o andamento
 
 
 def _read_local(rf: ReadingFile):
@@ -141,8 +141,10 @@ def _read_local(rf: ReadingFile):
 
     def read_page(n):  # cada página com o seu próprio documento aberto (o PyMuPDF não é seguro entre threads)
         page = pymupdf.open(stream=content, filetype="pdf")[n]
+        original = page.rotation
         lines, used = ocr.page_lines(page)
-        return {"n": n + 1, "linhas": lines, "ocr": used, "tamanho": [round(page.rect.width, 1), round(page.rect.height, 1)]}
+        return {"n": n + 1, "linhas": lines, "ocr": used, "tamanho": [round(page.rect.width, 1), round(page.rect.height, 1)],
+                "rotacao": page.rotation if used and page.rotation != original else None}
 
     pages = rf.result.get("_paginas", [])
     batch = list(range(rf.pages_done, min(rf.pages_done + LOCAL_PAGES_PER_CALL, total)))
@@ -153,6 +155,7 @@ def _read_local(rf: ReadingFile):
     if rf.pages_done >= rf.pages_total:
         data = ocr.extract(rf.file_name, pages)
         data["tamanhos"] = {str(p["n"]): p["tamanho"] for p in pages}
+        rf.pages = pages  # guardadas para a busca nos documentos
         rf.result, rf.status, rf.error = _decorate(rf, data), FileStatus.LIDO, ""
         rf.model, rf.read_at = "ocr-local", timezone.now()
 
@@ -190,15 +193,15 @@ def read_next(job: ReadingJob, user) -> dict:
 def retry_file(rf: ReadingFile):
     if rf.job.status not in (JobStatus.LENDO, JobStatus.CONFERENCIA) or rf.status == FileStatus.PENDENTE:
         raise BusinessRuleError("Este arquivo não pode ser lido de novo agora (leitura aplicada ou já na fila).")
-    rf.status, rf.error, rf.pages_done, rf.result = FileStatus.PENDENTE, "", 0, {}
-    rf.save(update_fields=["status", "error", "pages_done", "result", "updated_at"])
+    rf.status, rf.error, rf.pages_done, rf.result, rf.pages = FileStatus.PENDENTE, "", 0, {}, []
+    rf.save(update_fields=["status", "error", "pages_done", "result", "pages", "updated_at"])
     job = rf.job
     job.status = JobStatus.LENDO
     job.save(update_fields=["status", "updated_at"])
 
 
 def progress(job: ReadingJob) -> dict:
-    files = list(job.files.all())
+    files = list(job.files.defer("pages", "result"))
     done = sum(1 for f in files if f.status != FileStatus.PENDENTE)
     inp, out = sum(f.input_tokens for f in files), sum(f.output_tokens for f in files)
     model = next((f.model for f in files if f.model), settings_for(job.institution).model)
@@ -260,6 +263,33 @@ def review_field(job: ReadingJob, field_id: str, *, value: str | None = None, co
     job.checks = run_checks(job)
     job.save(update_fields=["checks", "updated_at"])
     return c
+
+
+@transaction.atomic
+def confirm_all(job: ReadingJob, user=None) -> dict:
+    """"Validar tudo": confirma de uma vez todos os campos ainda não conferidos (qualquer confiança), menos os
+    ignorados/separados. Fica na auditoria quantos de confiança média/baixa foram confirmados sem revisão."""
+    from apps.audit.services import log_event
+
+    if job.status != JobStatus.CONFERENCIA:
+        raise BusinessRuleError("A leitura não está em conferência.")
+    n, by = 0, {"alta": 0, "media": 0, "baixa": 0}
+    for rf in job.files.filter(status=FileStatus.LIDO):
+        changed = False
+        for d in rf.result.get("documentos", []):
+            for c in d.get("campos", []):
+                if not c.get("confirmado") and not c.get("ignorado"):
+                    c["confirmado"], n, changed = True, n + 1, True
+                    k = c.get("confianca", "")
+                    by[k if k in by else "baixa"] += 1
+        if changed:
+            rf.save(update_fields=["result", "updated_at"])
+    job.checks = run_checks(job)
+    job.save(update_fields=["checks", "updated_at"])
+    if n:
+        log_event("UPDATE", module="concessao.leitura", obj=job, object_repr=f"Leitura — validar tudo ({n} campo(s))",
+                  extra=by, user=user)
+    return {"confirmados": n, **by}
 
 
 @transaction.atomic

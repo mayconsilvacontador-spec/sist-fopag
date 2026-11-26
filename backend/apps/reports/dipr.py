@@ -71,7 +71,7 @@ def collect(inst, comp: date, kind: str = "MENSAL") -> list[dict]:
     covered = set()
     if kind in ("MENSAL", "DECIMO"):
         slips = (ActivePayslip.objects.filter(institution=inst, run__year=comp.year, run__month=comp.month,
-                                              run__kind="MENSAL" if kind == "MENSAL" else "DECIMO")
+                                              run__kind__in=["MENSAL", "SUPLEMENTAR"] if kind == "MENSAL" else ["DECIMO"])
                  .filter(link__link_type__lte=4, link__regime="ESTATUTARIO")  # comissionado/estagiário não é segurado
                  .exclude(run__status="ABERTA").select_related("run__organ", "person"))
         contrib = defaultdict(lambda: ZERO)
@@ -119,7 +119,8 @@ def collect(inst, comp: date, kind: str = "MENSAL") -> list[dict]:
                      "origem": origem})
     # ---- aposentados e pensionistas (folha de benefícios)
     entries = (PayrollEntry.objects.filter(institution=inst, run__competence__year=comp.year,
-                                           run__competence__month=comp.month, run__kind=kind)
+                                           run__competence__month=comp.month,
+                                           run__kind__in=["MENSAL", "SUPLEMENTAR"] if kind == "MENSAL" else [kind])
                .exclude(run__status="ABERTA")
                .select_related("run__payroll_group", "beneficiary", "benefit__concession__link__organ"))
     contrib = defaultdict(lambda: ZERO)

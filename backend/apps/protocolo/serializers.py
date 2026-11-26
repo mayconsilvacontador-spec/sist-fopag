@@ -42,7 +42,8 @@ class SectorSerializer(serializers.ModelSerializer):
 class ProcessTypeSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProcessType
-        fields = ["id", "name", "deadline_days", "business_days", "sector_deadline_days", "description", "active"]
+        fields = ["id", "name", "deadline_days", "business_days", "sector_deadline_days", "description", "active", "is_payroll"]
+        read_only_fields = ["is_payroll"]
 
 
 class HolidaySerializer(serializers.ModelSerializer):
@@ -82,6 +83,7 @@ class ProcessSerializer(serializers.ModelSerializer):
     status_display = _display("status")
     priority_display = _display("priority")
     prazo = serializers.SerializerMethodField()
+    folha_processo = serializers.SerializerMethodField()
 
     class Meta:
         model = Process
@@ -89,8 +91,12 @@ class ProcessSerializer(serializers.ModelSerializer):
                   "interested", "interested_name", "interested_cpf", "priority", "priority_display",
                   "external_number", "status", "status_display", "current_sector", "current_sector_code",
                   "current_sector_name", "pending_receipt", "opened_at", "opened_date", "business_days",
-                  "deadline_days", "due_date", "sector_due_date", "suspended_since", "closed_at", "prazo"]
+                  "deadline_days", "due_date", "sector_due_date", "suspended_since", "closed_at", "prazo", "folha_processo"]
         read_only_fields = fields
+
+    def get_folha_processo(self, obj):
+        pp = getattr(obj, "payroll_process", None)
+        return str(pp.pk) if pp else None
 
     def get_prazo(self, obj):
         from .services import deadline_info

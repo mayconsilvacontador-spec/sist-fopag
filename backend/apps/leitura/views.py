@@ -75,7 +75,8 @@ class JobSerializer(serializers.ModelSerializer):
     class Meta:
         model = ReadingJob
         fields = ["id", "title", "engine", "status", "status_display", "person", "person_name", "created_at",
-                  "created_by_name", "applied_at", "andamento", "concession", "archived", "finalidade", "usa_folha"]
+                  "created_by_name", "applied_at", "andamento", "concession", "archived", "finalidade", "usa_folha",
+                  "remessa_concluida_em"]
 
     finalidade = serializers.SerializerMethodField()
     usa_folha = serializers.BooleanField(source="institution.uses_benefit_payroll", read_only=True)
@@ -92,11 +93,15 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
     serializer_class = JobSerializer
     queryset = ReadingJob.objects.select_related("created_by", "person", "institution")
     parser_classes = [JSONParser, MultiPartParser, FormParser]
-    action_permissions = {"create": "incluir", "ler": "incluir", "campo": "editar", "confirmar_alta": "editar",
+    action_permissions = {"create": "incluir", "ler": "incluir", "campo": "editar", "confirmar_alta": "editar", "confirmar_tudo": "editar",
                           "linha": "editar", "pagina": "visualizar",
                           "aplicar": "editar", "descartar": "editar", "arquivo": "visualizar", "reler": "incluir",
                           "juntar": "editar", "arquivos": "incluir", "pessoa": "editar", "implantacao": "visualizar",
-                          "implantar": "editar", "limpar": "editar", "finalidade": "editar", "manual": "editar", "excluir": "editar"}
+                          "implantar": "editar", "limpar": "editar", "finalidade": "editar", "manual": "editar", "excluir": "editar",
+                          "buscar": "visualizar", "checklist": "visualizar", "selecionar": "editar", "limpar_dado": "editar",
+                          "linha_tabela": "visualizar", "salarios": "editar", "salarios_remover": "editar", "salcontr": "visualizar",
+                          "salarios_automatico": "editar", "digitar": "editar", "salario_mes": "editar", "arquivos_tce": "visualizar",
+                          "concluir_remessa": "editar", "reabrir_remessa": "editar"}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -164,20 +169,145 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         if not 0 <= n < doc.page_count:
             raise BusinessRuleError("Página inexistente.")
         pg = doc[n]
-        clip = pg.rect
+        info = next((p for p in (f.pages or []) if p.get("n") == n + 1), None)
+        turned = bool(info and info.get("rotacao") is not None)
+        if turned:  # página lida depois de endireitada: a caixa está nas coordenadas da página em pé
+            pg.set_rotation(info["rotacao"])
+        qp = request.query_params
         try:
-            box = [float(v) for v in request.query_params.get("caixa", "").split(",")] if request.query_params.get("caixa") else None
+            box = [float(v) for v in qp.get("caixa", "").split(",")] if qp.get("caixa") else None
         except ValueError:
             box = None
+        clip = None
         if box and len(box) == 4:
-            r = pymupdf.Rect(*box)
-            pad = max(4.0, pg.rect.width * 0.006)
-            pg.draw_rect(r + (-pad, -pad, pad, pad), color=(0.86, 0.15, 0.15), width=max(2.0, pg.rect.width * 0.003))
-            h = pg.rect.height * 0.22  # recorte: faixa da página em volta do dado
-            clip = pymupdf.Rect(pg.rect.x0, max(pg.rect.y0, r.y0 - h), pg.rect.x1, min(pg.rect.y1, r.y1 + h))
-        zoom = 1400 / pg.rect.width
+            shown = pymupdf.Rect(*box) if turned else pymupdf.Rect(*box) * pg.rotation_matrix  # coordenadas da imagem em pé
+            unrot = (pymupdf.Rect(*box) * pg.derotation_matrix) if turned else pymupdf.Rect(*box)
+            pad = max(3.0, pg.rect.width * 0.004)
+            pg.draw_rect(unrot.normalize() + (-pad, -pad, pad, pad), color=(0.86, 0.15, 0.15), width=max(1.5, pg.rect.width * 0.0025))
+            if not qp.get("inteira"):  # recorte em volta do dado: o trecho fica grande na tela
+                shown.normalize()
+                W, H = pg.rect.width, pg.rect.height
+                mx = W if shown.width > W * 0.4 else W * 0.22
+                my = H * float(qp.get("margem") or 0.1)
+                clip = pymupdf.Rect(max(0, shown.x0 - mx), max(0, shown.y0 - my), min(W, shown.x1 + mx), min(H, shown.y1 + my))
+        width = min(3200, max(600, int(qp.get("largura") or 1400)))
+        zoom = width / (clip.width if clip else pg.rect.width)
         png = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip).tobytes("png")
         return HttpResponse(png, content_type="image/png")
+
+    # ---------------------------------------------------------- remessa do TCE montada pela busca nos documentos
+    @action(detail=True, methods=["get"])
+    def buscar(self, request, pk=None):
+        from . import busca
+
+        return Response(busca.search(self.get_object(), request.query_params.get("q", ""), request.query_params.get("item")))
+
+    @action(detail=True, methods=["get"])
+    def checklist(self, request, pk=None):
+        from . import busca
+
+        job = self.get_object()
+        return Response({**busca.checklist(job), "dados": job.selections or {}, "salarios": busca.salary_grid(job)})
+
+    @action(detail=True, methods=["post"])
+    def selecionar(self, request, pk=None):
+        from . import busca
+
+        d = request.data
+        return Response(busca.select(self.get_object(), d.get("item"), file_id=d.get("arquivo"), page=d.get("pagina"),
+                                     line=d.get("linha"), value=d.get("valor"), text=d.get("texto", ""), box=d.get("caixa"),
+                                     user=request.user))
+
+    @action(detail=True, methods=["post"], url_path="limpar-dado")
+    def limpar_dado(self, request, pk=None):
+        from . import busca
+
+        idx = request.data.get("indice")
+        return Response(busca.clear(self.get_object(), request.data.get("item"), int(idx) if idx not in (None, "") else None))
+
+    @action(detail=True, methods=["get"], url_path="linha-tabela")
+    def linha_tabela(self, request, pk=None):
+        from . import busca
+
+        p = request.query_params
+        return Response(busca.table_row(self.get_object(), p.get("arquivo"), int(p.get("pagina", 0)), int(p.get("linha", 0)), p.get("q", "")))
+
+    @action(detail=True, methods=["post"])
+    def salarios(self, request, pk=None):
+        from . import busca
+
+        return Response(busca.add_salary_rows(self.get_object(), request.data.get("linhas") or [], request.data.get("modo"), request.user))
+
+    @action(detail=True, methods=["post"], url_path="concluir-remessa")
+    def concluir_remessa(self, request, pk=None):
+        from . import busca
+
+        return Response(busca.conclude(self.get_object(), request.user))
+
+    @action(detail=True, methods=["post"], url_path="reabrir-remessa")
+    def reabrir_remessa(self, request, pk=None):
+        from . import busca
+
+        busca.reopen(self.get_object(), request.user, request.data.get("motivo", ""))
+        return Response({"ok": True})
+
+    @action(detail=True, methods=["get"], url_path="arquivos-tce")
+    def arquivos_tce(self, request, pk=None):
+        from . import busca
+
+        q = request.query_params
+        if q.get("previa"):
+            d = busca.tce_files(self.get_object(), q.get("orgao", ""), q.get("matricula", ""), q.get("processo", ""))
+            return Response({"contagem": d["contagem"], "avisos": d["avisos"], "resumo": d["resumo"],
+                             "matricula": d["matricula"], "processo": d["processo"]})
+        content, name = busca.tce_zip(self.get_object(), q.get("orgao", ""), q.get("matricula", ""), q.get("processo", ""))
+        resp = HttpResponse(content, content_type="application/zip")
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+        return resp
+
+    @action(detail=True, methods=["post"])
+    def digitar(self, request, pk=None):
+        from . import busca
+
+        d = request.data
+        return Response(busca.type_value(self.get_object(), d.get("item"), d.get("valor", ""), file_id=d.get("arquivo") or "",
+                                         page=d.get("pagina"), user=request.user))
+
+    @action(detail=True, methods=["post"], url_path="salarios/mes")
+    def salario_mes(self, request, pk=None):
+        from . import busca
+
+        d = request.data
+        return Response(busca.set_salary(self.get_object(), d.get("competencia", ""), d.get("valor", ""), d.get("modo") or "BASE",
+                                         request.user))
+
+    @action(detail=True, methods=["post"], url_path="salarios/automatico")
+    def salarios_automatico(self, request, pk=None):
+        from . import busca
+
+        return Response(busca.auto_salaries(self.get_object(), bool(request.data.get("substituir")), request.user))
+
+    @action(detail=True, methods=["post"], url_path="salarios/remover")
+    def salarios_remover(self, request, pk=None):
+        from . import busca
+
+        idx = request.data.get("indice")
+        return Response(busca.remove_salary(self.get_object(), request.data.get("competencia"), int(idx) if idx not in (None, "") else None))
+
+    @action(detail=True, methods=["get"])
+    def salcontr(self, request, pk=None):
+        from . import busca
+
+        q = request.query_params
+        text, name = busca.salcontr(self.get_object(), q.get("orgao", ""), user=request.user, matricula=q.get("matricula", ""),
+                                    processo=q.get("processo", ""))
+        resp = HttpResponse(text.encode("latin-1", "replace"), content_type="text/plain; charset=latin-1")
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+        return resp
+
+    @action(detail=True, methods=["post"], url_path="confirmar-tudo")
+    def confirmar_tudo(self, request, pk=None):
+        return Response(services.confirm_all(self.get_object(), request.user))
 
     @action(detail=True, methods=["post"], url_path="confirmar-alta")
     def confirmar_alta(self, request, pk=None):

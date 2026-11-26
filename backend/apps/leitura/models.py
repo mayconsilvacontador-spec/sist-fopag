@@ -50,6 +50,10 @@ class ReadingJob(InstitutionScopedModel):
     concession = models.ForeignKey("concessao.Concession", on_delete=models.PROTECT, null=True, blank=True,
                                    related_name="+", verbose_name="benefício implantado a partir desta leitura")
     archived = models.BooleanField("arquivada (fora da lista)", default=False)
+    selections = models.JSONField("dados escolhidos na busca (remessa do TCE)", default=dict, blank=True)
+    remessa_concluida_em = models.DateTimeField("remessa do TCE concluída em", null=True, blank=True)
+    remessa_concluida_por = models.ForeignKey("accounts.User", on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+                                              verbose_name="remessa concluída por")
     # o processo é só para a Deliberação TCE-RJ 260 ou também para a folha do SIST (escolhida desde a conferência)
     purpose = models.CharField("finalidade", max_length=10, blank=True,
                                choices=[("TCE_FOLHA", "Deliberação 260 + folha"), ("TCE", "Só Deliberação 260"),
@@ -82,6 +86,7 @@ class ReadingFile(InstitutionScopedModel):
     input_tokens = models.PositiveIntegerField(default=0)
     output_tokens = models.PositiveIntegerField(default=0)
     read_at = models.DateTimeField("lido em", null=True, blank=True)
+    pages = models.JSONField("páginas lidas (linhas com posição, para a busca)", default=list, blank=True)
 
     class Meta:
         db_table = "reading_files"

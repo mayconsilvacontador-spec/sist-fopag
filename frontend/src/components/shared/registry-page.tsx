@@ -8,6 +8,7 @@ import { Loader2, Pencil, Plus, Search } from "lucide-react";
 import { useSession } from "@/components/providers/session-provider";
 import { EmptyRow, ErrorState, LoadingRows } from "@/components/shared/data-states";
 import { FormField } from "@/components/shared/form-field";
+import { MasterDeleteButton } from "@/components/shared/master-delete";
 import { PageHeader } from "@/components/shared/page-header";
 import { Pagination } from "@/components/shared/pagination";
 import { RequirePermission } from "@/components/shared/require-permission";
@@ -106,7 +107,7 @@ function Registry({ config }: { config: RegistryConfig }) {
             <TableRow>
               {config.columns.map((c) => <TableHead key={c.label} className={c.className}>{c.label}</TableHead>)}
               <TableHead>Situação</TableHead>
-              <TableHead className="w-10" />
+              <TableHead className="w-16" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -115,10 +116,11 @@ function Registry({ config }: { config: RegistryConfig }) {
               <TableRow key={r.id}>
                 {config.columns.map((c) => <TableCell key={c.label} className={c.className}>{c.render(r)}</TableCell>)}
                 <TableCell>{r.active ? <Badge variant="success">Ativo</Badge> : <Badge variant="neutral">Inativo</Badge>}</TableCell>
-                <TableCell>
+                <TableCell className="whitespace-nowrap">
                   {canEdit && (
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditing(r)} aria-label="Editar"><Pencil /></Button>
                   )}
+                  <MasterDeleteButton endpoint={config.endpoint} id={String(r.id)} onDone={() => mutate()} />
                 </TableCell>
               </TableRow>
             ))}

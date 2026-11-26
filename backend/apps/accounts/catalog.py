@@ -152,6 +152,7 @@ MODULES: list[ModuleDef] = [
     _m("ativos.rubricas", "Rubricas (ativos)", "ativos", CRUD, 9, True),
     _m("ativos.lancamentos", "Lançamentos (ativos)", "ativos", CRUD, 9, True),
     _m("ativos.folha", "Folha de Ativos", "ativos", [V, I, X, CALC, APR, FECH, REAB, EXP], 9, True),
+    _m("ativos.processos_folha", "Processos de folha", "ativos", [V, I, E, APR, FECH], 9, True),
     _m("ativos.ficha_financeira", "Ficha financeira e contribuições", "ativos", [V, I, EXP], 9, True),
     _m("ativos.migracao", "Migração de servidores (outro sistema)", "ativos", [V, I], 9, True),
     # eSocial

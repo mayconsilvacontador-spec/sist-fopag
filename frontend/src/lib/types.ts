@@ -259,10 +259,11 @@ export type Sector = {
 
 export type ProcessTypeRow = {
   id: string; name: string; deadline_days: number; business_days: boolean; sector_deadline_days: number | null;
-  description: string; active: boolean;
+  description: string; active: boolean; is_payroll?: boolean;
 };
 
 export type ProcessRow = {
+  folha_processo?: string | null;
   id: string; code: string; number: number; year: number; process_type: string; process_type_name: string;
   subject: string; description: string; interested: string | null; interested_name: string; interested_cpf: string;
   priority: string; priority_display: string; external_number: string; status: string; status_display: string;

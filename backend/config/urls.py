@@ -38,6 +38,7 @@ api_v1 = [
     path("", include("apps.portal.urls")),
     path("", include("apps.reports.urls")),
     path("", include("apps.provadevida.urls")),
+    path("", include("apps.processofolha.urls")),
     path("", include("apps.recadastramento.urls")),
     path("", include("apps.comprev.urls")),
     path("", include("apps.leitura.urls")),

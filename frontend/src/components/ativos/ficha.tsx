@@ -42,7 +42,7 @@ type Ficha = {
 type Contrib = {
   competencias: {
     competencia: string; folha: string; matricula: string; orgao: string; fonte: string; base: string; base_estimada: boolean; base_origem?: string; base_pelo_desconto?: string | null;
-    descontado: string; aliquota_aplicada: string | null; aliquota_legal: string | null; devido: string | null;
+    descontado: string | null; desconto_informado?: boolean; aliquota_aplicada: string | null; aliquota_legal: string | null; devido: string | null;
     diferenca: string | null; patronal: string | null; avisos: string[];
     repasse_orgao: { situacao: string; devido: string | null; pago: string | null };
   }[];
@@ -319,6 +319,13 @@ export function ContribuicoesPanel({ personId }: { personId: string }) {
           </div>
         ))}
       </div>
+      {t && Number(t.competencias_sem_desconto_informado ?? 0) > 0 && (
+        <p className="mb-2 rounded border border-warning-border bg-warning-soft px-3 py-1.5 text-xs">
+          {t.competencias_sem_desconto_informado} competência(s) só com a base do histórico contributivo: o desconto não é conhecido, por isso ficam
+          fora da Diferença (devido nesses meses: {formatCurrency(t.devido_sem_desconto_informado)}). Importe a ficha financeira do sistema anterior ou
+          lance a competência para conferir.
+        </p>
+      )}
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <Select value={ano} onChange={(e) => setAno(e.target.value)} className="h-8 w-36" aria-label="Ano">
           <option value="">Todos os anos</option>
@@ -363,11 +370,11 @@ export function ContribuicoesPanel({ personId }: { personId: string }) {
                   {c.base_origem !== "DESCONTO" && c.base_pelo_desconto && ` · pelo desconto ${money(c.base_pelo_desconto)}`}
                 </div>
               </TableCell>
-              <TableCell className="text-right font-semibold">{money(c.descontado)}</TableCell>
+              <TableCell className="text-right font-semibold">{c.descontado === null ? <span className="text-xs font-normal text-muted-foreground">não informado</span> : money(c.descontado)}</TableCell>
               <TableCell className="text-right text-xs">{c.aliquota_aplicada ? `${c.aliquota_aplicada}%` : "—"}
                 {c.aliquota_legal && <div className="text-2xs text-muted-foreground">legal {c.aliquota_legal}%</div>}</TableCell>
               <TableCell className="text-right">{money(c.devido)}</TableCell>
-              <TableCell className={`text-right ${c.diferenca && Math.abs(Number(c.diferenca)) > 0.05 ? "font-semibold text-critical" : ""}`}>{money(c.diferenca)}</TableCell>
+              <TableCell className={`text-right ${c.diferenca && Math.abs(Number(c.diferenca)) > 0.05 ? "font-semibold text-critical" : ""}`}>{c.descontado === null ? <span className="text-muted-foreground">—</span> : money(c.diferenca)}</TableCell>
               <TableCell className="text-right">{money(c.patronal)}</TableCell>
               <TableCell className="text-xs">
                 <Badge variant={c.repasse_orgao.situacao === "Quitado" ? "success" : c.repasse_orgao.situacao === "Sem guia lançada" ? "neutral" : "warning"}>

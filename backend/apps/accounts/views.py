@@ -412,3 +412,23 @@ class MembershipSummaryView(APIView):
             ).distinct().count(),
             "sem_perfil": qs.filter(membership_roles__isnull=True).count(),
         })
+
+
+class MasterDeleteView(APIView):
+    """Exclusão pelo MASTER (`core/exclusao_master.py`). POST {endpoint, id} = o que sai junto (nada é apagado);
+    POST {endpoint, id, confirmar: true, password, motivo} = exclui (senha do MASTER)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from apps.core import exclusao_master as ex
+
+        attach_request_context(request)
+        inst = request.institution
+        if inst is None or not services.user_is_master(request.user, inst):
+            raise BusinessRuleError("Só o usuário MASTER pode excluir por aqui.")
+        d = request.data or {}
+        obj = ex.resolve_target(inst, str(d.get("endpoint") or ""), str(d.get("id") or ""))
+        if not d.get("confirmar"):
+            return Response(ex.preview(obj))
+        return Response(ex.delete(obj, request.user, d.get("password", ""), d.get("motivo", "")))

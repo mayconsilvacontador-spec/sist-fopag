@@ -248,7 +248,7 @@ def calculate_link(run, link, rubrics: dict, ctx: dict) -> _Slip:
             s.add(r, venc * pct / 100, f"{pct:g}%")
             s.memory.setdefault("adicional_tempo", []).append({"anos": years, "percentual": str(pct)})
     # lançamentos do vínculo: 1º os fixos e os % do vencimento; depois os % da base do RPPS / dos proventos
-    entries = [e for e in ActiveEntry.objects.filter(link=link, active=True, start__lte=m0)
+    entries = [e for e in ActiveEntry.objects.filter(link=link, active=True, start__lte=m0, supplement_run__isnull=True)
                .filter(Q(end__isnull=True) | Q(end__gte=m0)).select_related("rubric")
                if e.rubric.active and not (e.installments and e.paid_installments >= e.installments)]
 
@@ -352,6 +352,7 @@ def integral_remuneration(link, rubrics: dict, on: date) -> tuple[Decimal, list]
             parts.append((r.code, q(base * pct / 100)))
     m0 = on.replace(day=1)
     for e in (ActiveEntry.objects.filter(link=link, active=True, start__lte=m0, rubric__active=True, rubric__inc_13=True,
+                                         supplement_run__isnull=True,
                                          rubric__kind=RubricKind.PROVENTO)
               .filter(Q(end__isnull=True) | Q(end__gte=m0)).select_related("rubric")):
         if e.installments and e.paid_installments >= e.installments:
@@ -532,6 +533,8 @@ def open_run(institution, *, organ, year: int, month: int, kind: str = RunKind.M
         raise BusinessRuleError("Competência inválida.")
     if kind not in RunKind.values:
         raise BusinessRuleError("Tipo de folha inválido.")
+    if kind == RunKind.SUPLEMENTAR:
+        raise BusinessRuleError("A folha suplementar é aberta em Folha de Pagamento › Processos de folha, com motivo e fundamento.")
     label = RunKind(kind).label
     if kind == RunKind.MENSAL:
         percent = None
@@ -554,6 +557,144 @@ def open_run(institution, *, organ, year: int, month: int, kind: str = RunKind.M
 
 
 @transaction.atomic
+def open_supplementary(institution, *, organ, year: int, month: int, data: dict) -> ActiveRun:
+    """Suplementar dos ativos: várias na mesma competência, cada uma com número e justificativa."""
+    if organ.institution_id != institution.pk:
+        raise BusinessRuleError("Órgão inválido.")
+    if not (1 <= month <= 12 and 2000 <= year <= 2100):
+        raise BusinessRuleError("Competência inválida.")
+    ensure_default_rubrics(institution)
+    last = (ActiveRun.objects.filter(institution=institution, organ=organ, year=year, month=month, kind=RunKind.SUPLEMENTAR)
+            .order_by("-sequence").first())
+    main = ActiveRun.objects.filter(institution=institution, organ=organ, year=year, month=month, kind=RunKind.MENSAL).first()
+    run = ActiveRun.objects.create(institution=institution, organ=organ, year=year, month=month, kind=RunKind.SUPLEMENTAR,
+                                   sequence=(last.sequence + 1) if last else 1, main_run=data.pop("main_run", None) or main,
+                                   supplement=data)
+    log_event("CREATE", module=MODULE, obj=run, object_repr=f"{run} nº {run.sequence}", justification=data.get("motivo", ""))
+    return run
+
+
+def _require_main_closed(run: ActiveRun):
+    main = ActiveRun.objects.filter(institution=run.institution, organ=run.organ, year=run.year, month=run.month,
+                                    kind=RunKind.MENSAL).first()
+    if main is None or main.status not in (RunStatus.FECHADA, RunStatus.PAGA):
+        raise BusinessRuleError(f"Feche antes a folha mensal de {run.month:02d}/{run.year} de {run.organ.name}: a suplementar "
+                                "soma ao que já foi pago no mês para calcular o IRRF sem duplicar.")
+    earlier = ActiveRun.objects.filter(institution=run.institution, organ=run.organ, year=run.year, month=run.month,
+                                       kind=RunKind.SUPLEMENTAR, sequence__lt=run.sequence).exclude(
+        status__in=[RunStatus.FECHADA, RunStatus.PAGA]).first()
+    if earlier:
+        raise BusinessRuleError(f"Feche antes a suplementar nº {earlier.sequence} desta competência.")
+
+
+def calculate_supplementary_link(run, link, rubrics: dict, ctx: dict) -> _Slip:
+    """Só os lançamentos da suplementar. Contribuição = o que FALTA na competência de referência (alíquota, teto e tabela
+    daquele mês); IRRF do mês soma o que já foi pago e tira o já retido; ano anterior = RRA, em separado."""
+    from apps.folha.tax import inss_contribution as _inss
+    from apps.institutions.services import get_parameter
+    from apps.people.models import Dependency
+
+    m0, m1 = ctx["m0"], ctx["m1"]
+    s = _Slip(link)
+    s.memory["dias"] = {"trabalhados": 0}
+    regime = social_security(link)
+    s.memory["previdencia"] = regime
+    s.rpps_base = s.employer = s.inss_base = ZERO
+    by_ref: dict = {}
+    rra_income, rra_months, taxable = ZERO, set(), ZERO
+    for e in (ActiveEntry.objects.filter(link=link, supplement_run=run, active=True).select_related("rubric")
+              .order_by("reference_competence", "created_at")):
+        ref = e.reference_competence or m0
+        r = e.rubric
+        value = q(e.amount or ZERO)
+        s.add(r, value, f"ref. {ref:%m/%Y}", e)
+        if ActivePayslipItem.objects.filter(payslip__link=link, code=r.code, payslip__run__year=ref.year,
+                                            payslip__run__month=ref.month,
+                                            payslip__run__status__in=[RunStatus.FECHADA, RunStatus.PAGA]).exists():
+            s.warnings.append(f"Rubrica {r.code} já foi paga em {ref:%m/%Y}: confira se este lançamento é só a diferença.")
+        sign = 1 if r.kind == RubricKind.PROVENTO else -1
+        if r.inc_rpps:
+            by_ref[ref] = by_ref.get(ref, ZERO) + sign * value
+        if r.inc_ir:
+            if ref.year == m0.year:
+                taxable += sign * value
+            else:
+                rra_income += sign * value
+                rra_months.add(ref)
+    contrib = rra_contrib = ZERO
+    rub = rubrics.get(RubricCalc.CONTRIB_INSS if regime == "INSS" else RubricCalc.CONTRIB_RPPS)
+    for ref, inc in by_ref.items():
+        slips = ActivePayslip.objects.filter(link=link, run__year=ref.year, run__month=ref.month,
+                                             run__kind__in=[RunKind.MENSAL, RunKind.SUPLEMENTAR],
+                                             run__status__in=[RunStatus.FECHADA, RunStatus.PAGA])
+        due = ZERO
+        if regime == "RPPS":
+            before = sum((x.rpps_base for x in slips), ZERO)
+            after = max(ZERO, before + inc)
+            if link.complementary_pension:
+                teto, _ = _ceiling(run.institution, ref)
+                before, after = min(before, teto), min(after, teto)
+            due = (after - before) * rate_on(run.institution, ref)
+            s.rpps_base += after - before
+            patronal = Decimal(str(get_parameter(run.institution, "arrecadacao.aliquota_patronal", ref, default="0") or 0))
+            s.employer += q((after - before) * patronal)
+        elif regime == "INSS":
+            table = get_parameter(run.institution, INSS_PARAM, ref)
+            if not table:
+                raise BusinessRuleError(f"Cadastre a tabela do INSS de {ref:%m/%Y} (parâmetro inss.tabela).")
+            before = sum((Decimal((x.memory.get("inss") or {}).get("base") or "0") for x in slips), ZERO)
+            prior, _ = _inss(table, before)
+            new, base = _inss(table, max(ZERO, before + inc))
+            due = new - prior
+            s.inss_base += base - before
+        if ref.year == m0.year:
+            contrib += due
+        else:
+            rra_contrib += due
+    total_contrib = _round(rub, contrib + rra_contrib) if rub else ZERO
+    if rub and total_contrib > 0:
+        s.add(rub, total_contrib, f"{len(by_ref)} competência(s)")
+    # IRRF: o mês inteiro, descontando o que já foi retido
+    prior_tax = withheld = prior_contrib = ZERO
+    for x in (ActivePayslip.objects.filter(link__person=link.person, run__year=m0.year, run__month=m0.month,
+                                           run__kind__in=[RunKind.MENSAL, RunKind.SUPLEMENTAR],
+                                           run__status__in=[RunStatus.FECHADA, RunStatus.PAGA]).exclude(run=run)
+              .prefetch_related("items__rubric")):
+        prior_tax += Decimal((x.memory.get("irrf") or {}).get("rendimento_tributavel") or "0")
+        for it in x.items.all():
+            calc = it.rubric.calc if it.rubric_id else ""
+            if calc in (RubricCalc.CONTRIB_RPPS, RubricCalc.CONTRIB_INSS):
+                prior_contrib += it.amount
+            elif calc == RubricCalc.IRRF:
+                withheld += it.amount
+    deps = (Dependency.objects.filter(holder=link.person, tax_dependent=True, start_date__lte=m1)
+            .filter(Q(end_date__isnull=True) | Q(end_date__gte=m0)).count())
+    ir = compute_ir(ctx["ir"], taxable=max(ZERO, prior_tax + taxable), pension_income=ZERO, contribution=prior_contrib + contrib,
+                    dependents=deps, alimony=ZERO, over_65=False, molestia=False)
+    due_ir = max(ZERO, ir.tax - withheld)
+    if (r := rubrics.get(RubricCalc.IRRF)) and due_ir > 0:
+        s.add(r, due_ir, f"{ir.rate * 100:g}%")
+    s.memory["irrf"] = {**ir.as_dict(), "rendimento_tributavel": str(taxable), "dependentes": deps,
+                        "ja_retido_no_mes": str(withheld)}
+    s.ir_base = ir.base
+    if rra_income > 0:
+        base = max(ZERO, rra_income - rra_contrib - ctx["ir"].dependent * deps)
+        tax, _ = ctx["ir"].tax(base, months=len(rra_months))
+        if (r := rubrics.get(RubricCalc.IRRF)) and tax > 0:
+            s.add(r, tax, f"RRA {len(rra_months)} mês(es)")
+        s.memory["rra"] = {"rendimento": str(rra_income), "contribuicao": str(rra_contrib), "meses": len(rra_months), "irrf": str(tax)}
+    if s.total(RubricKind.PROVENTO) - s.total(RubricKind.DESCONTO) < 0:
+        s.warnings.append("Líquido negativo — revise os descontos.")
+    return s
+
+
+def _ceiling(institution, on: date):
+    from apps.concessao.services import rgps_ceiling
+
+    return rgps_ceiling(institution, on)
+
+
+@transaction.atomic
 def calculate(run: ActiveRun) -> ActiveRun:
     from apps.concessao.services import rgps_ceiling
     from apps.folha.services import _bank_snapshot
@@ -567,7 +708,10 @@ def calculate(run: ActiveRun) -> ActiveRun:
     rubs = list(ActiveRubric.objects.filter(institution=run.institution, active=True))
     rubrics = {r.calc: r for r in rubs if r.calc not in (RubricCalc.LANCAMENTO, RubricCalc.ADICIONAL_TEMPO)}
     rubrics["ADICIONAIS"] = [r for r in rubs if r.calc == RubricCalc.ADICIONAL_TEMPO]
-    decimo = run.kind != RunKind.MENSAL
+    decimo = run.kind in (RunKind.ADIANTAMENTO_13, RunKind.DECIMO)
+    suplementar = run.kind == RunKind.SUPLEMENTAR
+    if suplementar:
+        _require_main_closed(run)
     if decimo and RubricCalc.DECIMO_TERCEIRO not in rubrics:
         raise BusinessRuleError("Ative a rubrica do 13º salário (Folha de Ativos › Rubricas).")
     for needed in (RubricCalc.VENCIMENTO, RubricCalc.CONTRIB_RPPS, RubricCalc.IRRF):
@@ -576,6 +720,12 @@ def calculate(run: ActiveRun) -> ActiveRun:
     teto, warn = rgps_ceiling(run.institution, m0)
     patronal = Decimal(str(get_parameter(run.institution, "arrecadacao.aliquota_patronal", m0, default="0") or 0))
     links = list(_links(run))
+    if suplementar:  # só quem tem lançamento nesta suplementar (mesmo que já tenha saído do órgão)
+        from apps.employment.models import EmploymentLink
+
+        links = list(EmploymentLink.objects.filter(pk__in=ActiveEntry.objects.filter(supplement_run=run, active=True)
+                                                   .values("link_id")).select_related("person", "position")
+                     .order_by("person__name"))
     if decimo:  # quem sai no ano recebe o 13º proporcional na rescisão; estagiário não tem 13º
         links = [lk for lk in links if social_security(lk) != "NENHUM" and (lk.end_date is None or lk.end_date > m1)]
     inss = None
@@ -599,7 +749,8 @@ def calculate(run: ActiveRun) -> ActiveRun:
               "contribuicao_inss": ZERO, "base_inss": ZERO, "por_previdencia": {"RPPS": 0, "INSS": 0, "NENHUM": 0}}
     warnings = list(warn)
     for link in links:
-        s = calculate_decimo(run, link, rubrics, ctx) if decimo else calculate_link(run, link, rubrics, ctx)
+        s = (calculate_supplementary_link(run, link, rubrics, ctx) if suplementar else
+             calculate_decimo(run, link, rubrics, ctx) if decimo else calculate_link(run, link, rubrics, ctx))
         bank = _bank_snapshot(link.person, m1)
         if not bank:
             s.warnings.append("Servidor sem conta bancária vigente.")
@@ -640,13 +791,16 @@ def calculate(run: ActiveRun) -> ActiveRun:
         pm["servidor"] += contrib
         pm["patronal"] += s.employer
     if not totals["servidores"]:
-        warnings.append("Nenhum servidor ativo neste órgão na competência.")
+        warnings.append("Nenhum lançamento nesta suplementar." if suplementar else "Nenhum servidor ativo neste órgão na competência.")
     run.totals = _jsonable(totals)
     run.warnings = warnings
     run.status, run.calculated_at, run.checked_by, run.checked_at = RunStatus.CALCULADA, timezone.now(), None, None
     run.save()
     log_event("UPDATE", module=MODULE, obj=run, object_repr=f"{run} — cálculo",
               extra={"servidores": totals["servidores"], "liquido": str(totals["liquido"])})
+    from apps.processofolha import hooks
+
+    hooks.on_calculated(run)
     return run
 
 
@@ -660,9 +814,13 @@ def _jsonable(v):
 def check(run: ActiveRun, user) -> ActiveRun:
     if run.status != RunStatus.CALCULADA:
         raise BusinessRuleError("Só é possível conferir uma folha calculada.")
+    from apps.processofolha import hooks
+
+    hooks.before_check(run)
     run.status, run.checked_by, run.checked_at = RunStatus.CONFERIDA, user, timezone.now()
     run.save(update_fields=["status", "checked_by", "checked_at", "updated_at"])
     log_event("UPDATE", module=MODULE, obj=run, object_repr=f"{run} — conferência")
+    hooks.on_checked(run, user)
     return run
 
 
@@ -671,6 +829,9 @@ def close(run: ActiveRun, user) -> ActiveRun:
     run = ActiveRun.objects.select_for_update().get(pk=run.pk)
     if run.status != RunStatus.CONFERIDA:
         raise BusinessRuleError("A folha precisa estar conferida para ser fechada.")
+    from apps.processofolha import hooks
+
+    hooks.before_close(run)
     effects = []
     for item in ActivePayslipItem.objects.filter(payslip__run=run, source_entry__isnull=False).select_related("source_entry"):
         e = item.source_entry
@@ -681,6 +842,7 @@ def close(run: ActiveRun, user) -> ActiveRun:
     run.status, run.closed_by, run.closed_at, run.close_effects = RunStatus.FECHADA, user, timezone.now(), {"parcelas": effects}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("CLOSE", module=MODULE, obj=run, object_repr=str(run))
+    hooks.on_closed(run, user)
     return run
 
 
@@ -690,6 +852,9 @@ def mark_paid(run: ActiveRun, when: date) -> ActiveRun:
     run.status, run.payment_date = RunStatus.PAGA, when
     run.save(update_fields=["status", "payment_date", "updated_at"])
     log_event("UPDATE", module=MODULE, obj=run, object_repr=f"{run} — paga em {when:%d/%m/%Y}")
+    from apps.processofolha import hooks
+
+    hooks.on_paid(run)
     return run
 
 
@@ -723,6 +888,11 @@ def reopen(run: ActiveRun, justification: str) -> ActiveRun:
         Q(year__gt=run.year) | Q(year=run.year, month__gt=run.month)).exclude(status=RunStatus.ABERTA).first()
     if later:
         raise BusinessRuleError(f"Existe folha posterior já calculada ({later.month:02d}/{later.year}). Reabra-a antes.")
+    if run.kind != RunKind.SUPLEMENTAR and run.supplements.exclude(status=RunStatus.ABERTA).exists():
+        raise BusinessRuleError("Esta folha tem suplementar calculada ou fechada na mesma competência. Reabra ou exclua a suplementar antes.")
+    from apps.processofolha import hooks
+
+    hooks.before_reopen(run)
     for pk in (run.close_effects or {}).get("parcelas", []):
         e = ActiveEntry.objects.filter(pk=pk).first()
         if e:
@@ -731,6 +901,7 @@ def reopen(run: ActiveRun, justification: str) -> ActiveRun:
     run.status, run.closed_by, run.closed_at, run.close_effects = RunStatus.CONFERIDA, None, None, {}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("REOPEN", module=MODULE, obj=run, object_repr=str(run), justification=justification)
+    hooks.on_reopened(run, justification)
     return run
 
 
@@ -740,8 +911,14 @@ def delete_run(run: ActiveRun, justification: str) -> None:
     if run.status not in EDITABLE:
         raise BusinessRuleError("Folha fechada não pode ser excluída (reabra-a antes, com justificativa).")
     _justify(justification)
+    if run.supplements.exists():
+        raise BusinessRuleError("Esta folha tem suplementar ligada a ela. Exclua a suplementar antes.")
+    from apps.processofolha import hooks
+
+    hooks.before_delete(run)
     log_event("DELETE", module=MODULE, obj=run, object_repr=f"{run} — exclusão", justification=justification.strip(),
               extra={"totais": run.totals or {}})
+    run.payslips.all().delete()  # contracheques antes dos lançamentos da suplementar, que eles referenciam
     run.delete()
 
 

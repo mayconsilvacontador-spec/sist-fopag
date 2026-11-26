@@ -45,6 +45,8 @@ class ProcessType(InstitutionScopedModel):
     )
     description = models.TextField("descrição / documentos exigidos", blank=True)
     active = models.BooleanField("ativo", default=True)
+    is_payroll = models.BooleanField("processo de folha de pagamento", default=False, editable=False,
+                                     help_text="Abre com os campos da folha e instrui o pagamento dentro do processo.")
 
     class Meta:
         db_table = "protocol_process_types"

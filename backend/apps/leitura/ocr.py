@@ -24,6 +24,9 @@ from apps.core.validators import is_valid_cpf
 
 DPI = 300
 THRESHOLD = 170
+QUICK_DPI = 150  # conferência da posição da página (rápida)
+UPRIGHT_RATIO = 55  # pontos por palavra acima disso: página em pé, sem testar giros
+SPARSE_WORDS = 60  # menos palavras que isso na página: tenta também o modo "texto esparso" (psm 11)
 MONTHS = {m: i + 1 for i, m in enumerate(["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto",
                                           "setembro", "outubro", "novembro", "dezembro"])}
 FIX = str.maketrans({"O": "0", "o": "0", "D": "0", "Q": "0", "l": "1", "I": "1", "|": "1", "i": "1", "/": "7",
@@ -53,16 +56,69 @@ def _words_from_ocr(page):
 
     import pymupdf
 
-    pix = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
-    otsu = _otsu(pix.samples)
-    variants = [(THRESHOLD, 6), (THRESHOLD, 11)] + ([(otsu, 6)] if abs(otsu - THRESHOLD) > 12 else [])
-    with ThreadPoolExecutor(max_workers=len(variants)) as ex:  # cada leitura é um processo do Tesseract
-        results = list(ex.map(lambda v: _tesseract(pix, *v), variants))
-
     def score(words):
         return sum(w[5] for w in words if w[5] >= 60 and any(ch.isalnum() for ch in w[4]))
 
-    return max(results, key=score)
+    # página digitalizada deitada (ficha financeira impressa de lado): endireita antes de ler. A detecção do Tesseract
+    # erra (e às vezes nem responde); vale a posição que ele LÊ melhor — página em pé lida de lado vira ruído de baixa
+    # confiança. Tudo isso numa imagem PEQUENA (rápido); a página que já sai legível em pé nem passa pela detecção.
+    small = page.get_pixmap(dpi=QUICK_DPI, colorspace=pymupdf.csGRAY)
+    quick = _tesseract(small, THRESHOLD, 6)
+    ratio = score(quick) / len(quick) if quick else 0
+    if ratio < UPRIGHT_RATIO:
+        if ratio < 35:  # ilegível em pé: quase sempre está de lado — testa os dois lados direto (a detecção custa mais)
+            turns = [90, 270]
+        else:
+            osd = _osd_rotation(small, quick=True)
+            turns = [osd] if osd else []
+        original = page.rotation
+        images = []
+        for turn in turns:  # o PyMuPDF não é seguro entre threads: as imagens são feitas antes, a leitura em paralelo
+            page.set_rotation((original + turn) % 360)
+            images.append((turn, page.get_pixmap(dpi=QUICK_DPI, colorspace=pymupdf.csGRAY)))
+        page.set_rotation(original)
+        best = (score(quick), 0)
+        if images:
+            with ThreadPoolExecutor(max_workers=len(images)) as ex:
+                scores = list(ex.map(lambda ti: (score(_tesseract(ti[1], THRESHOLD, 6)), ti[0]), images))
+            for sc, turn in scores:
+                if sc > best[0] * 1.2:
+                    best = (sc, turn)
+        page.set_rotation((original + best[1]) % 360)
+    pix = page.get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
+    otsu = _otsu(pix.samples)
+    variants = [(THRESHOLD, 6)] + ([(otsu, 6)] if abs(otsu - THRESHOLD) > 6 else [])
+    with ThreadPoolExecutor(max_workers=len(variants)) as ex:  # cada leitura é um processo do Tesseract, em paralelo
+        results = list(ex.map(lambda v: _tesseract(pix, *v), variants))
+    best = max(results, key=score)
+    if len(best) < SPARSE_WORDS or score(best) / len(best) < 45:
+        # quase nada legível no modo "bloco": faixa cinza/carimbo (ex.: CTC de Mangaratiba) — tenta o modo "texto esparso"
+        best = max([best, _tesseract(pix, THRESHOLD, 11)], key=score)
+    return best
+
+
+def _osd_rotation(pix, quick: bool = False) -> int:
+    """Quantos graus girar a página para o texto ficar em pé (0, 90, 180, 270), pela detecção do Tesseract."""
+    import pymupdf
+
+    table = bytes(0 if v < THRESHOLD else 255 for v in range(256))
+    bw = pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, pix.samples.translate(table), False)
+    best = (0.0, 0)
+    for img in ((pix,) if quick else (pix, bw)):  # tons de cinza e preto e branco: cada folha responde melhor a um
+        try:
+            with tempfile.TemporaryDirectory(prefix="osd-") as tmp:
+                img.save(f"{tmp}/p.png")
+                out = subprocess.run(["tesseract", f"{tmp}/p.png", "stdout", "--psm", "0"], capture_output=True, text=True,
+                                     timeout=60, env={**os.environ, "OMP_THREAD_LIMIT": "1"}).stdout
+        except (subprocess.SubprocessError, OSError):
+            continue
+        rot = re.search(r"Rotate:\s*(\d+)", out)
+        conf = re.search(r"Orientation confidence:\s*([\d.]+)", out)
+        if rot and conf and float(conf.group(1)) > best[0]:
+            best = (float(conf.group(1)), int(rot.group(1)) % 360)
+        if best[0] >= 2.0:
+            break
+    return best[1] if best[0] >= 1.0 else 0
 
 
 def _tesseract(pix, thr: int, psm: int = 6):
@@ -118,6 +174,30 @@ def _is_stamp(text: str) -> bool:
     return "assinado digitalmente" in t or t.startswith("data: 20")
 
 
+def _skew(words) -> float:
+    """Inclinação da folha (dy/dx): mediana entre cada palavra e a vizinha à direita na mesma altura."""
+    ws = sorted(words, key=lambda w: w[0])
+    slopes = []
+    for i, w in enumerate(ws):
+        h = w[3] - w[1]
+        cy = (w[1] + w[3]) / 2
+        for v in ws[i + 1:i + 40]:
+            dx = v[0] - w[2]
+            if dx > 160:
+                break
+            if dx < 8 or abs((v[3] - v[1]) - h) > h * 0.4:
+                continue
+            dy = (v[1] + v[3]) / 2 - cy
+            if abs(dy) < h * 0.8:
+                slopes.append(dy / ((v[0] + v[2]) / 2 - (w[0] + w[2]) / 2))
+                break
+    if len(slopes) < 15:
+        return 0.0
+    slopes.sort()
+    s = slopes[len(slopes) // 2]
+    return s if abs(s) <= 0.05 else 0.0
+
+
 def page_lines(page) -> tuple[list[dict], bool]:
     """Linhas da página: [{y, x0, x1, texto, chunks:[{t, b:[x0,y0,x1,y1], c}]}]. Devolve também se usou OCR."""
     words = _words_from_text_layer(page)
@@ -125,13 +205,26 @@ def page_lines(page) -> tuple[list[dict], bool]:
     used_ocr = len(re.sub(r"assinado digitalmente.*?-03:00", "", plain(real), flags=re.S).strip()) < 60
     if used_ocr:
         words = _words_from_ocr(page)
-    words.sort(key=lambda w: ((w[1] + w[3]) / 2, w[0]))
-    lines, cur = [], []
+    if used_ocr and words:  # bordas de tabela lidas como "palavra" muito alta juntavam linhas inteiras da ficha
+        hs = sorted(w[3] - w[1] for w in words)
+        med = hs[len(hs) // 2] or 1.0
+        words = [w for w in words if (w[3] - w[1]) <= med * 3.5]
+    else:
+        med = None
+    slope = _skew(words) if used_ocr else 0.0
+
+    def yc(w):  # centro vertical descontada a inclinação da folha digitalizada (linhas de tabela longas)
+        return (w[1] + w[3]) / 2 - slope * (w[0] + w[2]) / 2
+
+    words.sort(key=lambda w: (yc(w), w[0]))
+    lines, cur, cur_y = [], [], 0.0
     for w in words:
-        if cur and abs((w[1] + w[3]) / 2 - (cur[-1][1] + cur[-1][3]) / 2) > max(4.0, (w[3] - w[1]) * 0.6):
+        h = min(w[3] - w[1], med * 1.5) if med else (w[3] - w[1])
+        if cur and abs(yc(w) - cur_y) > max(3.0 if med else 4.0, h * 0.6):
             lines.append(cur)
             cur = []
         cur.append(w)
+        cur_y = sum(yc(x) for x in cur) / len(cur)
     if cur:
         lines.append(cur)
     out = []

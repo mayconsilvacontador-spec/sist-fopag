@@ -136,7 +136,7 @@ class EntryViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.CreateM
                    viewsets.GenericViewSet):
     module_code = "ativos.lancamentos"
     serializer_class = EntrySerializer
-    queryset = ActiveEntry.objects.select_related("rubric", "link__person", "link__organ")
+    queryset = ActiveEntry.objects.filter(supplement_run__isnull=True).select_related("rubric", "link__person", "link__organ")
 
     def get_queryset(self):
         qs = super().get_queryset()

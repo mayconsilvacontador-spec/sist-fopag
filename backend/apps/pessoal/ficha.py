@@ -206,7 +206,7 @@ def _folha_rows(person, year=None):
     out = []
     for s in qs.prefetch_related("items__rubric"):
         comp = date(s.run.year, s.run.month, 1)
-        base = {"comp": comp, "kind": "MENSAL" if s.run.kind == "MENSAL" else "DECIMO", "link": s.link, "reg": s.registration, "fonte": "FOLHA",
+        base = {"comp": comp, "kind": "MENSAL" if s.run.kind in ("MENSAL", "SUPLEMENTAR") else "DECIMO", "link": s.link, "reg": s.registration, "fonte": "FOLHA",
                 "situacao": s.run.get_status_display()}
         for it in s.items.all():
             calc = it.rubric.calc if it.rubric else ""
@@ -366,7 +366,11 @@ def contributions(person, year: int | None = None) -> dict:
     for r in _history_rows(person, year, covered):
         acc[(r["comp"], "MENSAL", "")] = {"base": r["amount"], "desc": ZERO, "incide": None, "patronal": None, "fonte": "HISTORICO",
                                          "link": None, "situacao": r["situacao"], "orgao": r["orgao"]}
-    rate_cache, items = {}, []
+    rate_cache, items, sem_info = {}, [], 0
+    from apps.institutions.models import Parameter
+
+    first_rate = (Parameter.objects.filter(institution=inst, key="folha.aliquota_segurado").order_by("valid_from")
+                  .values_list("valid_from", flat=True).first())
     tot = defaultdict(lambda: ZERO)
     for (comp, kind, reg), a in sorted(acc.items(), key=lambda kv: (kv[0][0], kv[0][1]), reverse=True):
         if not a["base"] and not a["desc"]:
@@ -390,12 +394,18 @@ def contributions(person, year: int | None = None) -> dict:
             avisos.append(f"base {'das rubricas' if origem == 'RUBRICAS' else 'informada'} R$ {_br(base)} × "
                           f"base pelo desconto R$ {_br(base_desc)}")
         devido = (base * rate).quantize(Decimal("0.01")) if rate is not None else None
-        dif = (a["desc"] - devido) if devido is not None else None
+        # só a base no histórico contributivo: o desconto é DESCONHECIDO (não é zero) — sem diferença
+        sem_desconto = a["fonte"] == "HISTORICO" and not a["desc"]
+        dif = (a["desc"] - devido) if devido is not None and not sem_desconto else None
         if rate is None:
-            avisos.append("alíquota do servidor não cadastrada para a competência")
+            if first_rate is not None and comp < first_rate:
+                avisos.append(f"antes de {first_rate:%m/%Y} (primeira alíquota do servidor cadastrada): sem contribuição a conferir")
+            else:
+                avisos.append("alíquota do servidor não cadastrada para a competência")
+        elif sem_desconto:
+            avisos.append("desconto não informado (só a base no histórico) — importe a ficha financeira ou lance a competência")
         elif not a["desc"]:
-            avisos.append("desconto não informado (só a base no histórico)" if a["fonte"] == "HISTORICO"
-                          else "nenhum desconto previdenciário encontrado")
+            avisos.append("nenhum desconto previdenciário encontrado")
         elif abs(dif) > Decimal("0.05"):
             avisos.append("descontado a menor" if dif < 0 else "descontado a maior")
         patronal = a["patronal"] if a["patronal"] is not None else (
@@ -414,8 +424,9 @@ def contributions(person, year: int | None = None) -> dict:
             "competencia": comp.strftime("%m/%Y"), "folha": kind, "matricula": reg,
             "orgao": link.organ.name if link is not None else a.get("orgao", ""), "fonte": a["fonte"],
             "base": str(base), "base_estimada": base_estimada, "base_origem": origem,
-            "base_pelo_desconto": str(base_desc) if base_desc is not None else None, "descontado": str(a["desc"]),
-            "aliquota_aplicada": str((a["desc"] / base * 100).quantize(Decimal("0.01"))) if base else None,
+            "base_pelo_desconto": str(base_desc) if base_desc is not None else None,
+            "descontado": None if sem_desconto else str(a["desc"]), "desconto_informado": not sem_desconto,
+            "aliquota_aplicada": str((a["desc"] / base * 100).quantize(Decimal("0.01"))) if base and not sem_desconto else None,
             "aliquota_legal": str((rate * 100).quantize(Decimal("0.01"))) if rate is not None else None,
             "devido": str(devido) if devido is not None else None, "diferenca": str(dif) if dif is not None else None,
             "patronal": str(patronal) if patronal is not None else None, "repasse_orgao": repasse, "avisos": avisos,
@@ -423,9 +434,13 @@ def contributions(person, year: int | None = None) -> dict:
         tot["base"] += base
         tot["descontado"] += a["desc"]
         tot["devido"] += devido or ZERO
-        tot["diferenca"] += dif or ZERO  # só competências com alíquota cadastrada
+        tot["diferenca"] += dif or ZERO  # só competências com alíquota cadastrada e desconto informado
+        if sem_desconto:
+            tot["devido_sem_desconto_informado"] += devido or ZERO
+            sem_info += 1
         tot["patronal"] += patronal or ZERO
-    return {"competencias": items, "totais": {k: str(v) for k, v in tot.items()},
+    return {"competencias": items, "totais": {**{k: str(v) for k, v in tot.items()},
+                                              "competencias_sem_desconto_informado": str(sem_info)},
             "com_aviso": sum(1 for i in items if i["avisos"]), "anos": years(person)}
 
 

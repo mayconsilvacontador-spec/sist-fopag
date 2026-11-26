@@ -8,6 +8,7 @@ import {
   Archive, CheckCircle2, Download, Inbox, Loader2, MessageSquare, Pause, Play, RotateCcw, Send, TimerReset, Upload,
 } from "lucide-react";
 
+import { PayrollProcessDetail } from "@/components/folha/processo-detalhe";
 import { DeadlineBadge, StatusBadge } from "@/components/protocolo/deadline-badge";
 import { useSession } from "@/components/providers/session-provider";
 import { ErrorState } from "@/components/shared/data-states";
@@ -66,6 +67,7 @@ function ProcessDetail({ id }: { id: string }) {
   const canEdit = can("protocolo.processos", "editar");
   const open = p.status === "EM_TRAMITACAO";
   const closed = p.status === "CONCLUIDO" || p.status === "ARQUIVADO";
+  const isPayroll = !!p.folha_processo && can("ativos.processos_folha", "visualizar");
 
   const receive = async () => {
     setReceiving(true);
@@ -98,12 +100,13 @@ function ProcessDetail({ id }: { id: string }) {
             {open && !p.pending_receipt && [btn("send", Send, "default"), btn("despacho", MessageSquare), btn("suspend", Pause)]}
             {p.status === "SOBRESTADO" && [btn("resume", Play, "default"), btn("despacho", MessageSquare)]}
             {open && can("protocolo.configuracao", "editar") && btn("extend", TimerReset)}
-            {!closed && !p.pending_receipt && can("protocolo.processos", "fechar") && [btn("conclude", CheckCircle2), btn("archive", Archive)]}
+            {!closed && !p.pending_receipt && can("protocolo.processos", "fechar") && !isPayroll && [btn("conclude", CheckCircle2), btn("archive", Archive)]}
             {closed && can("protocolo.processos", "reabrir") && btn("reopen", RotateCcw)}
           </>
         )}
       />
 
+      {(() => { const geral = (
       <div className="grid gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-1">
           <CardHeader><CardTitle>Dados do processo</CardTitle></CardHeader>
@@ -147,7 +150,8 @@ function ProcessDetail({ id }: { id: string }) {
         </Card>
 
         <Attachments process={p} canEdit={canEdit && !closed} />
-      </div>
+      </div>);
+      return isPayroll ? <PayrollProcessDetail id={p.folha_processo as string} tramitacao={geral} onChanged={refresh} /> : geral; })()}
 
       {action && (
         <FormDialog

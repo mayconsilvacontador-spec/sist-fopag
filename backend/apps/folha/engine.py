@@ -25,7 +25,7 @@ from django.db.models import Q
 
 from apps.core.exceptions import BusinessRuleError
 
-from .models import AUTOMATIC_CALCS, Entry, IrExemption, PayrollEntry, Rubric, RubricKind, RunKind, RunStatus
+from .models import AUTOMATIC_CALCS, Entry, IrExemption, PayrollEntry, PayrollItem, Rubric, RubricKind, RunKind, RunStatus
 from .tax import ZERO, IrTable, compute_ir, contribution, margin_on, q, rate_on
 
 
@@ -174,7 +174,8 @@ def benefits_for(ctx: Context):
 
 
 def _entries(ctx: Context, benefit, calcs: set[str]):
-    rows = (Entry.objects.filter(institution=ctx.institution, benefit=benefit, active=True, start__lte=ctx.m0)
+    rows = (Entry.objects.filter(institution=ctx.institution, benefit=benefit, active=True, start__lte=ctx.m0,
+                                 supplement_run__isnull=True)
             .filter(Q(end__isnull=True) | Q(end__gte=ctx.m0)).select_related("consignee")
             .order_by("start", "created_at"))
     out = []
@@ -265,13 +266,15 @@ def _monthly_base(ctx: Context, b) -> Slip:
     return s
 
 
-def _differences(ctx: Context, b, s: Slip):
+def _differences(ctx: Context, b, s: Slip, only_run: bool = False):
     """Diferenças de revisão/decisão judicial/TCE (`diferencas.py`) pendentes: ano corrente no mês, anos anteriores
     como RRA; total negativo = reposição ao erário (rubrica 0401)."""
     from .models import Difference
 
-    for d in (Difference.objects.filter(benefit=b, status="PENDENTE", pay_from__lte=ctx.m0)
-              .filter(Q(paid_run__isnull=True) | Q(paid_run=ctx.run)).select_related("process")):
+    rows = (Difference.objects.filter(benefit=b, status="PENDENTE", paid_run=ctx.run) if only_run else
+            Difference.objects.filter(benefit=b, status="PENDENTE", pay_from__lte=ctx.m0)
+            .filter(Q(paid_run__isnull=True) | Q(paid_run=ctx.run)))
+    for d in rows.select_related("process"):
         cur = prev = ccur = cprev = ZERO
         nprev = 0
         for x in d.months:
@@ -411,6 +414,8 @@ def _person_ir(ctx: Context, slips: list[Slip], decimo: bool = False):
                          "rateio": str(ir_shares[i]), "rendimento_tributavel_total": str(taxable),
                          "pensao_alimenticia": str(total_alim)}
         s.memory["tributavel" if not decimo else "decimo_tributavel"] = str(s.taxable)
+        if not decimo:
+            s.memory["renda_aposentadoria"] = str(s.pension_income)
         if result.exempt_65:
             s.memory["isento_65" if not decimo else "decimo_isento_65"] = str(_split(result.exempt_65, [x.taxable for x in slips])[i])
         if molestia:
@@ -446,6 +451,131 @@ def _consignments(ctx: Context, s: Slip):
               name=f"{r.name} — {e.consignee}" if e.consignee_id else "")
     s.memory["margem"] = {"base": str(s.margin_base), "percentual": str(ctx.margin), "margem": str(margin),
                           "utilizada": str(used)}
+
+
+# ------------------------------------------------------------------ folha suplementar
+DONE_RUNS = [RunStatus.FECHADA, RunStatus.PAGA]
+SAME_MONTH_KINDS = [RunKind.MENSAL, RunKind.SUPLEMENTAR]
+
+
+def _rpps_base_on(benefit, ref: date) -> Decimal:
+    """Base de contribuição já paga na competência de referência (na pensão, o total das cotas: teto sobre o total)."""
+    qs = PayrollEntry.objects.filter(run__competence__year=ref.year, run__competence__month=ref.month,
+                                     run__kind__in=SAME_MONTH_KINDS, run__status__in=DONE_RUNS)
+    qs = (qs.filter(benefit__instituidor_id=benefit.instituidor_id, benefit__kind="PENSAO") if benefit.kind == "PENSAO"
+          else qs.filter(benefit=benefit))
+    return sum((e.rpps_base for e in qs), ZERO)
+
+
+def _supplement_entries(ctx: Context, b, s: Slip):
+    """Só os lançamentos desta suplementar. A contribuição é o que FALTA na competência de referência: calcula sobre o
+    que já foi pago + este valor e tira o já calculado (alíquota e teto daquele mês). Ano anterior = RRA."""
+    by_ref: dict = defaultdict(lambda: ZERO)
+    rra_months = set()
+    for e in (Entry.objects.filter(institution=ctx.institution, benefit=b, supplement_run=ctx.run, active=True)
+              .order_by("reference_competence", "created_at")):
+        r = ctx.rubrics.code(e.rubric_code)
+        if r is None:
+            ctx.warnings.append(f"Lançamento de {b.beneficiary.name}: rubrica {e.rubric_code} sem versão vigente.")
+            continue
+        ref = e.reference_competence or ctx.m0
+        value = q(e.amount or ZERO)
+        s.add(r, value, reference=f"ref. {ref:%m/%Y}", source_entry=e, name=e.description or r.name)
+        if PayrollItem.objects.filter(entry__benefit=b, code=r.code, entry__run__competence__year=ref.year,
+                                      entry__run__competence__month=ref.month, entry__run__status__in=DONE_RUNS).exists():
+            s.warnings.append(f"Rubrica {r.code} já foi paga em {ref:%m/%Y}: confira se este lançamento é só a diferença.")
+        sign = 1 if r.kind == RubricKind.PROVENTO else -1
+        if r.inc_rpps:
+            by_ref[ref] += sign * value
+            s.rpps_base += sign * value
+        if r.inc_ir:
+            if ref.year == ctx.m0.year:
+                s.taxable += sign * value
+                s.pension_income += sign * value
+            else:
+                s.rra_income += sign * value
+                rra_months.add(ref)
+    for ref, inc in by_ref.items():
+        before = _rpps_base_on(b, ref)
+        rate, ceiling = rate_on(ctx.institution, ref), ctx.ceiling(ref)
+        due = contribution(max(ZERO, before + inc), ceiling, rate) - contribution(before, ceiling, rate)
+        if ref.year == ctx.m0.year:
+            s.contrib += due
+        else:
+            s.rra_contrib += due
+    s.rra_months += len(rra_months)
+
+
+def _supplement_ir(ctx: Context, slips: list[Slip]):
+    """IRRF do mês de pagamento: soma o que a pessoa já recebeu neste mês (folha mensal e outras suplementares) e desconta
+    só o que falta — assim a suplementar não reinicia a tabela progressiva."""
+    person = slips[0].benefit.beneficiary
+    deps, over_65, molestia = _person_flags(ctx, person)
+    taxable = sum((s.taxable for s in slips), ZERO)
+    pension = sum((s.pension_income for s in slips), ZERO)
+    contrib = sum((s.contrib for s in slips), ZERO)
+    withheld = alimony = ZERO
+    for e in (PayrollEntry.objects.filter(beneficiary=person, run__competence=ctx.run.competence, run__status__in=DONE_RUNS,
+                                          run__kind__in=SAME_MONTH_KINDS).exclude(run=ctx.run)
+              .prefetch_related("items__rubric")):
+        m = e.memory or {}
+        prior = Decimal(m.get("tributavel") or "0")
+        taxable += prior
+        pension += Decimal(m.get("renda_aposentadoria") or m.get("tributavel") or "0")
+        rra_c = Decimal((m.get("rra") or {}).get("contribuicao") or "0")
+        contrib -= rra_c
+        for it in e.items.all():
+            calc = it.rubric.calc if it.rubric_id else ""
+            if calc == "CONTRIB_RPPS":
+                contrib += it.amount
+            elif calc == "IRRF":
+                withheld += it.amount
+            elif calc == "PENSAO_ALIMENTICIA":
+                alimony += it.amount
+    result = compute_ir(ctx.ir, taxable=taxable, pension_income=pension, contribution=contrib, dependents=deps,
+                        alimony=alimony, over_65=over_65, molestia=molestia)
+    due = max(ZERO, result.tax - withheld)
+    shares = _split(due, [s.taxable for s in slips]) if any(s.taxable for s in slips) else [ZERO] * len(slips)
+    rub = ctx.rubrics.calc("IRRF")
+    for s, share in zip(slips, shares):
+        s.add(rub, share, reference=f"{result.rate * 100:.1f}%" if result.rate else "")
+        s.memory["irrf"] = {**result.as_dict(), "dependentes": deps, "maior_65": over_65, "rateio": str(share),
+                            "rendimento_tributavel_total": str(taxable), "ja_retido_no_mes": str(withheld)}
+        s.memory["tributavel"] = str(s.taxable)
+        s.memory["renda_aposentadoria"] = str(s.pension_income)
+    return deps, molestia
+
+
+def calculate_supplementary(ctx: Context) -> list[Slip]:
+    """Só os beneficiários e os valores incluídos na suplementar; nunca repete as rubricas permanentes da folha mensal."""
+    from apps.concessao.models import Benefit
+
+    from .models import Difference
+
+    run = ctx.run
+    ids = (set(Entry.objects.filter(supplement_run=run, active=True).values_list("benefit_id", flat=True))
+           | set(Difference.objects.filter(paid_run=run, status="PENDENTE").values_list("benefit_id", flat=True)))
+    slips = []
+    for b in (Benefit.objects.filter(pk__in=ids).select_related("beneficiary", "instituidor")
+              .order_by("beneficiary__name")):
+        s = Slip(benefit=b)
+        _supplement_entries(ctx, b, s)
+        _differences(ctx, b, s, only_run=True)
+        if s.lines:
+            slips.append(s)
+        if Entry.objects.filter(benefit=b, active=True, alimony_beneficiary__isnull=False, supplement_run__isnull=True).exists():
+            s.warnings.append("Tem pensão alimentícia ativa: confira na decisão se ela incide sobre este valor.")
+    rub = ctx.rubrics.calc("CONTRIB_RPPS")
+    for s in slips:
+        s.add(rub, s.contrib + s.rra_contrib)
+    by_person: dict = defaultdict(list)
+    for s in slips:
+        by_person[s.benefit.beneficiary_id].append(s)
+    for items in by_person.values():
+        deps, molestia = _supplement_ir(ctx, items)
+        for s in items:
+            _rra(ctx, s, deps, molestia)
+    return slips
 
 
 def calculate_monthly(ctx: Context) -> list[Slip]:

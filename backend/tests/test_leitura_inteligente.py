@@ -125,6 +125,11 @@ def test_leitura_conferencia_e_aplicacao(institution, master, consulta, client_f
               if cp["chave"] == "pessoa.rg_numero")
     r = c.post(f"{URL}/leituras/{jid}/campo/", {"campo": rg["id"], "valor": "987654321"}, format="json")
     assert r.status_code == 200 and r.json()["confirmado"] and r.json()["original"] == "123456789"
+    # "Validar tudo": confirma o que falta (qualquer confiança) e conta por confiança
+    tudo = c.post(f"{URL}/leituras/{jid}/confirmar-tudo/").json()
+    assert tudo["confirmados"] == tudo["alta"] + tudo["media"] + tudo["baixa"]
+    job = c.get(f"{URL}/leituras/{jid}/").json()
+    assert all(cp["confirmado"] or cp["ignorado"] for a in job["arquivos"] for d in a["documentos"] for cp in d["campos"])
 
     organ = Organ.objects.create(institution=institution, ente=Ente.objects.create(institution=institution, name="E"),
                                  name="Prefeitura (fictícia)")

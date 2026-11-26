@@ -17,6 +17,7 @@ import {
 
 import { CompleteForm, LastPay, SalaryImport, type Info } from "@/components/concessao/del260-card";
 import { JobView, NewJob } from "@/components/leitura/pages";
+import { ReadingProgress, RemessaTce, SalaryOnlyUpload } from "@/components/leitura/remessa";
 import { useSession } from "@/components/providers/session-provider";
 import { FormField } from "@/components/shared/form-field";
 import { PageHeader } from "@/components/shared/page-header";
@@ -603,40 +604,19 @@ function StepZero({ active, done, onClick, disabled }: { active: boolean; done?:
   );
 }
 
-const NEXT_STEPS = ["Informações iniciais", "Tempo de contribuição", "Última remuneração", "Salários de contribuição", "Proventos",
-  "Atos", "Acumulação", "Magistério", "Documentos", "Pendências"];
-
 /** Passo 0 de um processo NOVO (ainda sem concessão): a leitura do PDF. Implantado, segue para o Passo 1. */
 export function Del260Reading({ jobId }: { jobId: string }) {
   const router = useRouter();
   const job = useSWR<{ id: string; title: string; status: string; status_display: string; concession: string | null; person_name: string }>(`leitura/leituras/${jobId}`, fetcher);
   const cid = job.data?.concession;
+  const lendo = job.data?.status === "LENDO";
   return (
     <div className="space-y-3">
-      <PageHeader title={`Deliberação 260 — ${job.data?.person_name || job.data?.title || "novo processo"}`}
-        description="Passo 0: leitura do PDF do processo. Confira os dados, aplique ao cadastro e implante a aposentadoria já concedida; depois seguem os passos 1 a 10 (críticas do TCE)."
-        breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)" }, { label: "Processos", href: "/deliberacao260" }, { label: job.data?.title ?? "" }]}
-        actions={cid ? <Button size="sm" onClick={() => router.push(`/deliberacao260/${cid}`)}>Continuar no Passo 1 <ArrowRight /></Button> : undefined} />
-      <Card>
-        <CardContent className="overflow-x-auto p-3">
-          <ol className="flex min-w-[860px] items-start">
-            <StepZero active />
-            {NEXT_STEPS.map((t, i) => (
-              <li key={t} className="flex flex-1 flex-col items-center opacity-60" title={cid ? "" : "Disponível depois de implantar a aposentadoria (no fim da leitura)"}>
-                <button type="button" disabled={!cid} onClick={() => cid && router.push(`/deliberacao260/${cid}`)} className="flex flex-col items-center gap-1 text-center">
-                  <span className="flex h-9 w-9 items-center justify-center rounded-full border-2 bg-card text-sm font-semibold">{i + 1}</span>
-                  <span className="max-w-[96px] text-[11px] leading-tight text-muted-foreground">{t}</span>
-                </button>
-              </li>))}
-          </ol>
-        </CardContent>
-      </Card>
-      {cid && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-success-border bg-success-soft p-3 text-sm">
-          <CheckCircle2 className="h-5 w-5 text-success" /> Aposentadoria implantada.
-          <Button size="sm" onClick={() => router.push(`/deliberacao260/${cid}`)}>Continuar no Passo 1 — Informações iniciais <ArrowRight /></Button>
-        </div>)}
-      <JobView id={jobId} onChanged={() => job.mutate()} />
+      <PageHeader title={`Remessa do TCE — ${job.data?.person_name || job.data?.title || "novo processo"}`}
+        description="Siga o checklist do FATIMA: cada dado vem dos documentos do servidor (busca) ou é digitado quando a página está ilegível. No fim, baixe os arquivos para o Importar Arquivos."
+        breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)", href: "/deliberacao260" }, { label: job.data?.title ?? "" }]}
+        actions={cid ? <Button size="sm" variant="outline" onClick={() => router.push(`/deliberacao260/${cid}`)}>Abrir a aposentadoria implantada <ArrowRight /></Button> : undefined} />
+      {lendo ? <ReadingProgress jobId={jobId} onDone={() => job.mutate()} /> : job.data ? <RemessaTce jobId={jobId} onReread={() => job.mutate()} /> : null}
     </div>
   );
 }
@@ -693,7 +673,8 @@ function DeleteDialog({ alvo, onClose, onDone }: { alvo: Excluir; onClose: () =>
   );
 }
 
-type JobRow = { id: string; title: string; status: string; status_display: string; person_name: string; concession: string | null; created_at: string; archived?: boolean };
+type JobRow = { id: string; title: string; status: string; status_display: string; person_name: string; concession: string | null; created_at: string; archived?: boolean;
+  remessa_concluida_em?: string | null };
 
 /** Página principal da Deliberação 260: enviar o PDF de um processo novo e a lista de todos os processos. */
 export function Del260List() {
@@ -702,17 +683,20 @@ export function Del260List() {
   const conc = useSWR<{ results: (Concession & { stage: string; validity_date: string | null })[] }>("concessoes?kind=APOSENTADORIA&page_size=100", fetcher);
   const jobs = useSWR<{ results: JobRow[] }>("leitura/leituras?page_size=50", fetcher);
   const done = (conc.data?.results ?? []).filter((c) => ["IMPLANTADO", "REGISTRADO", "PUBLICADO", "ATO_EMITIDO"].includes(c.stage));
-  const reading = (jobs.data?.results ?? []).filter((j) => !j.concession && !j.archived && j.status !== "DESCARTADO");
+  const reading = (jobs.data?.results ?? []).filter((j) => !j.concession && !j.archived && j.status !== "DESCARTADO")
+    .sort((a, b) => Number(!!a.remessa_concluida_em) - Number(!!b.remessa_concluida_em));  // pendentes primeiro
   const [alvo, setAlvo] = useState<Excluir | null>(null);
   const canJob = can("concessao.leitura", "editar");
   const canProc = can("concessao.implantacao", "aprovar");
-  const fase = (j: JobRow) => (j.status === "LENDO" ? "Passo 0 — lendo o PDF" : j.status === "CONFERENCIA" ? "Passo 0 — conferir a leitura" : "Passo 0 — implantar a aposentadoria");
+  const fase = (j: JobRow) => (j.remessa_concluida_em ? `Remessa concluída em ${new Date(j.remessa_concluida_em).toLocaleDateString("pt-BR")}`
+    : j.status === "LENDO" ? "Lendo os documentos" : "Remessa em montagem");
   return (
     <>
       <PageHeader title="Deliberação 260 (TCE-RJ)" description="Aposentadorias para o TCE-RJ: envie o PDF do processo (Passo 0 — leitura), confira passo a passo com as críticas do manual FATIMA e gere os arquivos do SIGFIS."
         breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)" }, { label: "Processos" }]} />
       <div className="grid gap-4 xl:grid-cols-12">
         <div className="xl:col-span-3">
+          {can("concessao.leitura", "incluir") && <div className="mb-3"><SalaryOnlyUpload /></div>}
           {can("concessao.leitura", "incluir") && <NewJob onCreated={(jid) => router.push(`/deliberacao260/leitura/${jid}`)} />}
           <p className="mt-2 px-1 text-2xs text-muted-foreground">Envie o processo inteiro (um PDF ou vários). A leitura vira o Passo 0 e, implantada a aposentadoria, seguem os passos 1 a 10.</p>
         </div>
@@ -723,9 +707,9 @@ export function Del260List() {
               {(!conc.data || !jobs.data) && <TableRow><TableCell colSpan={4}><Loader2 className="animate-spin" /></TableCell></TableRow>}
               {reading.map((j) => (
                 <TableRow key={j.id}><TableCell>{j.title}</TableCell><TableCell>{j.person_name || "—"}</TableCell>
-                  <TableCell><Badge variant={j.status === "LENDO" ? "info" : "warning"}>{fase(j)}</Badge></TableCell>
+                  <TableCell><Badge variant={j.remessa_concluida_em ? "success" : j.status === "LENDO" ? "info" : "warning"}>{fase(j)}</Badge></TableCell>
                   <TableCell className="text-right"><div className="flex justify-end gap-1.5">
-                    <Button size="sm" variant="outline" asChild><Link href={`/deliberacao260/leitura/${j.id}`}>Abrir</Link></Button>
+                    <Button size="sm" variant="outline" asChild><Link href={j.title.startsWith("Salários de contribuição") ? `/deliberacao260/salarios/${j.id}` : `/deliberacao260/leitura/${j.id}`}>Abrir</Link></Button>
                     {canJob && <Button size="sm" variant="ghost" title="Excluir" onClick={() => setAlvo({ tipo: "leitura", id: j.id, nome: j.title })}><Trash2 className="text-destructive" /></Button>}
                   </div></TableCell></TableRow>))}
               {done.map((c) => (

@@ -114,6 +114,10 @@ class Entry(InstitutionScopedModel):
     alimony_beneficiary = models.ForeignKey("people.Person", on_delete=models.PROTECT, null=True, blank=True,
                                             related_name="+", verbose_name="alimentando (pensão alimentícia)")
     on_13 = models.BooleanField("incide também sobre o 13º (pensão alimentícia)", default=True)
+    supplement_run = models.ForeignKey("folha.PayrollRun", on_delete=models.CASCADE, null=True, blank=True,
+                                       related_name="supplement_entries",
+                                       verbose_name="folha suplementar (só entra nela, nunca na mensal)")
+    reference_competence = models.DateField("competência de referência (suplementar)", null=True, blank=True)
     active = models.BooleanField("ativo", default=True)
     notes = models.TextField("observações", blank=True)
 
@@ -147,6 +151,7 @@ class IrExemption(InstitutionScopedModel):
 class RunKind(models.TextChoices):
     MENSAL = "MENSAL", "Mensal"
     DECIMO = "DECIMO", "13º (gratificação natalina)"
+    SUPLEMENTAR = "SUPLEMENTAR", "Suplementar"
 
 
 class RunStatus(models.TextChoices):
@@ -176,6 +181,10 @@ class PayrollRun(InstitutionScopedModel):
     closed_at = models.DateTimeField("fechada em", null=True, blank=True)
     payment_date = models.DateField("data do pagamento", null=True, blank=True)
     close_effects = models.JSONField("efeitos do fechamento (para reabertura)", default=dict, blank=True)
+    main_run = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True, related_name="supplements",
+                                 verbose_name="folha principal (da suplementar)")
+    supplement = models.JSONField("dados da suplementar (motivo, fundamento, competências de referência, documento)",
+                                  default=dict, blank=True)
 
     class Meta:
         db_table = "payroll_runs"

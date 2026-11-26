@@ -70,6 +70,12 @@ class ProcessTypeViewSet(_ConfigViewSet):
     queryset = ProcessType.objects.all()
     search_fields = ["name"]
 
+    def list(self, request, *args, **kwargs):
+        from apps.processofolha.services import payroll_process_type
+
+        payroll_process_type(self.get_institution())  # o tipo Folha de Pagamento sempre aparece no "Abrir processo"
+        return super().list(request, *args, **kwargs)
+
 
 class HolidayViewSet(_ConfigViewSet):
     serializer_class = HolidaySerializer
@@ -105,7 +111,7 @@ class ProcessViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Retri
 
     module_code = "protocolo.processos"
     serializer_class = ProcessSerializer
-    queryset = Process.objects.select_related("process_type", "current_sector").all()
+    queryset = Process.objects.select_related("process_type", "current_sector", "payroll_process").all()
     filterset_fields = ["status", "process_type", "priority", "interested"]
     ordering_fields = ["due_date", "opened_at", "number"]
     parser_classes = [JSONParser, MultiPartParser, FormParser]
@@ -148,8 +154,15 @@ class ProcessViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Retri
     def create(self, request, *args, **kwargs):
         ser = OpenProcessSerializer(data=request.data, context={"request": request})
         ser.is_valid(raise_exception=True)
+        if ser.validated_data["process_type"].is_payroll:
+            raise BusinessRuleError("O processo de Folha de Pagamento é aberto com a competência e a folha: use os campos próprios deste tipo.")
         process = services.open_process(request, **ser.validated_data)
         return Response(self.get_serializer(process).data, status=201)
+
+    def _guard_payroll(self, archive):
+        from apps.processofolha.services import guard_protocol_close
+
+        guard_protocol_close(self.get_object(), archive)
 
     def _text(self):
         return (self.request.data.get("text") or "").strip()
@@ -192,10 +205,12 @@ class ProcessViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.Retri
 
     @action(detail=True, methods=["post"])
     def conclude(self, request, pk=None):
+        self._guard_payroll(archive=False)
         return self._run(services.close, self._text(), False)
 
     @action(detail=True, methods=["post"])
     def archive(self, request, pk=None):
+        self._guard_payroll(archive=True)
         return self._run(services.close, self._text(), True)
 
     @action(detail=True, methods=["post"])

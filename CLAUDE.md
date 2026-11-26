@@ -152,6 +152,19 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     CONFERÊNCIA COM O SISTEMA ANTERIOR (`folha/conferencia.py`, aba da folha mensal): `LegacyPayrollLine` (separada da
     ficha financeira dos ativos), leiaute da ficha; `compare` por beneficiário (proventos, descontos, contribuição,
     IRRF, líquido) + "só no sistema anterior" (beneficiário não implantado).
+  - PROCESSO DE FOLHA (`apps/processofolha`, módulo `ativos.processos_folha`, para todos os tipos de órgão): é um TIPO DE PROCESSO DO PROTOCOLO, SEM MENU PRÓPRIO
+    (pedido do usuário): `ProcessType.is_payroll` (criado por `payroll_process_type` ao listar os tipos; pode ser renomeado); Protocolo › Abrir processo mostra `PayrollOpenForm` (`components/folha/processos.tsx`) e `/protocolo/processos/[id]` mostra as 9 abas
+    (`components/folha/processo-detalhe.tsx`; a aba Tramitação é o conteúdo normal do processo). Abrir esse tipo pelo POST comum é recusado; Concluir/Arquivar do Protocolo são recusados (`guard_protocol_close`), vale a aba Encerramento. Liga um processo
+    do Protocolo a UMA folha (`PayrollRun` ou `ActiveRun`), sem calcular nada — calcular/conferir/fechar seguem nos endpoints de sempre, que avisam por
+    `hooks.py` (sem processo ligado, o fluxo antigo não muda; só guarda a versão). `generate` = opção A; `link_existing` = opção B (não recalcula).
+    `CalcVersion` (todo cálculo, com hash SHA-256 dos valores); `Attestation` (recalcular invalida, não apaga; limpa o checklist); conferir exige checklist e nenhuma
+    inconsistência; `approve` com senha grava o hash e fechar confere; ao fechar, `attach_statements` anexa ao Protocolo os 7 PDFs (`demonstrativos.py`). `ProcessRecord` =
+    atos externos (empenho, liquidação, ordem, comprovante, recolhimentos) com documento obrigatório; cancelar = inativar. A situação (10 estados) é DERIVADA (`services.situation`), sem campo próprio.
+    Remessa não comprova pagamento: vale retorno do banco ou comprovante; `external_payment` exige comprovantes = líquido. `conclude` (senha) exige `closing_check` (documentos no parâmetro `folha.processo_documentos`; `folha.segregacao_processo` liga a segregação).
+    Aposentados e pensionistas seguem na mesma folha por massa (IRRF por CPF e teto da pensão por instituidor).
+    FOLHA SUPLEMENTAR (`kind` SUPLEMENTAR, `sequence`, `main_run`, `supplement` JSON; só aberta pelo processo, com motivo/fundamento/documento): lançamentos com `supplement_run` e `reference_competence`, que a mensal ignora; `Difference.paid_run` = suplementar.
+    Motores `engine.calculate_supplementary` e `pessoal.services.calculate_supplementary_link`: só os contemplados, contribuição = o que falta na competência de referência, IRRF = mês inteiro − já retido (exige mensal FECHADA), ano anterior = RRA. eSocial recusa suplementar (falta retificar o S-1207: pendência).
+    Prompt para o SIFAB oficial: `docs/PROMPT_TI_SIFAB_PROCESSOS_FOLHA.md`. Testes: `tests/test_processo_folha.py`.
   - GESTÃO DA FOLHA (menu Folha de Pagamento › Gestão da folha + menu próprio Simulação de Impacto):
     RELATÓRIO DA FOLHA PROCESSADA (`folha/relatorio_folha.py`, endpoint `folha/relatorio-folha/?ano&mes&grupo&plano&formato=pdf`,
     tela `/folha/relatorio-processada`): modelo da "Folha Analítica (Processada)" da prefeitura — por beneficiário/servidor as
@@ -211,8 +224,9 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     e `dipr-resumo` órgão × plano × categoria): ativos da Folha de Ativos ou da ficha importada, inativos da folha de
     benefícios (órgão = vínculo da concessão), dependentes vigentes na competência (uma vez por pessoa). Telas: Pasta › Remuneração e Folha de Ativos › Ficha financeira.
     `add_manual` (endpoint `<pessoa>/lancar/`): lança competência sem arquivo (base, alíquota, descontado; opcional no
-    histórico). O controle também mostra os meses do histórico contributivo sem ficha (fonte HISTORICO, "desconto não
-    informado"). ALÍQUOTAS: `financeiro/aliquotas.py`, tela Arrecadação › Alíquotas (`arrecadacao/aliquotas/`, módulo
+    histórico). O controle também mostra os meses do histórico contributivo sem ficha (fonte HISTORICO: desconto DESCONHECIDO —
+    `descontado` null, fora da Diferença, contados em `competencias_sem_desconto_informado`). Alíquotas de Barra Mansa
+    desde 10/1997: 5% (Lei 2.949/1997) → 11% (Lei 3.545/2005, 09/2005) → 14% (01/2022); patronal só desde 09/2005. ALÍQUOTAS: `financeiro/aliquotas.py`, tela Arrecadação › Alíquotas (`arrecadacao/aliquotas/`, módulo
     `arrecadacao.aliquotas`): servidor e patronal com vigência sobre os parâmetros; aceita vigência nova ou HISTÓRICA
     (antes da primeira) — `set_parameter` sozinho só aceita posteriores.
     MIGRAÇÃO de outro sistema (`pessoal/migracao.py`, tela Folha de Ativos › Migração de servidores, módulo
@@ -324,7 +338,11 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   contracheque lidas por OCR (`_by_ocr`) = "aviso — conferir" (erro só em leitura digital); total da CTC = tempo
   líquido apurado (não o "total para aposentadoria"). `deliberacao260_coverage` = painel "Preparação para a
   Deliberação 260" (conferido / a conferir / não localizado, por grupo).
-  OCR: Tesseract com `OMP_THREAD_LIMIT=1` (3x mais rápido) e 4 páginas em paralelo por chamada (~5 s/página).
+  OCR: Tesseract com `OMP_THREAD_LIMIT=1` e 6 páginas em paralelo por chamada. VELOCIDADE (nov/2026): posição da página conferida
+  numa imagem de 150 dpi (`QUICK_DPI`); página legível em pé (pontos/palavra ≥ `UPRIGHT_RATIO`) nem testa giro; ilegível (< 35)
+  testa 90°/270° direto; detecção do Tesseract (OSD, ~6 s) só no meio-termo. Leitura final = limiar fixo + Otsu em paralelo (psm 6);
+  psm 11 só se a página sair quase vazia (`SPARSE_WORDS`). Ficha real de 36 págs deitadas: ~5 min, 300 meses.
+  `busca._files` guarda os arquivos na própria requisição (o JSON das páginas é grande); `progress` não carrega as páginas.
   LIMITES: 100 MB (pasta do servidor, Protocolo, checklist, leitura LOCAL; leitura por IA continua 30 MB — limite da
   API); o middleware do Next não passa por /api (limitava o corpo a 10 MB).
   SEPARAÇÃO AUTOMÁTICA (`services.scope_fields`, ao terminar a leitura/juntar): em processo de BENEFÍCIO (tem ato,
@@ -333,6 +351,33 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   assunto também; vale até para confirmado, exceto o que a equipe restaurou (`restaurado`). CTC: líquido = bruto −
   deduções (`ocr.normalize_ctc_rows`; corrigir célula recalcula). Dado/documento não localizado: `manual/` (página + valor
   ou páginas do documento; entra conferido).
+  REMESSA DO TCE PELA BUSCA (pedido do usuário: "nada digitado", a pessoa busca nos documentos e escolhe): `leitura/busca.py` +
+  `components/leitura/remessa.tsx`: É A TELA de `/deliberacao260/leitura/[id]` (pedido do usuário: sem as 10 etapas no topo e sem a aba
+  "Leitura automática"; enquanto lê, `ReadingProgress`; resumo com barra de progresso e um botão por passo; "Gerar os arquivos para o
+  FATIMA" = `arquivos-tce/` → ZIP com SalContr/UltRemun/Provento/TempServAntes no leiaute 2014 (`tce_files`, helpers de `del260`) +
+  Passo1_Informacoes_iniciais.txt (o FATIMA não importa o passo 1) + LEIA-ME). `CHECKLIST` = o que o FATIMA pede por passo (chave, tipo, busca pronta, documentos preferidos); a busca
+  (`buscar/?q&item`) percorre `ReadingFile.pages` (linhas com posição, guardadas na leitura LOCAL — arquivos lidos antes precisam de
+  "Ler de novo") e traz os valores do tipo do item; `selecionar/` grava em `ReadingJob.selections` com a ORIGEM (arquivo, página, caixa).
+  Salários: linhas da ficha financeira → `table_row` (ficha ANUAL: colunas Jan..Dez pelo cabeçalho ou pelo alinhamento dos valores,
+  ano "ANO DE"; impressão ANTIGA: blocos "ME Mmm/aa"/"CO"/13º com a sequência mensal corrigida — o OCR troca 0 por 8 —, encadeada entre
+  páginas e limitada pelo "PERÍODO" impresso; valor = último número depois do termo e antes da próxima rubrica) → grade ano × mês
+  (`salary_grid`: repetido, faltando, fora do padrão) → `salcontr/?orgao=<SIGFIS>` (DESCONTO = valor ÷ `folha.aliquota_segurado` da época).
+  OCR: página digitalizada deitada é endireitada (`_osd_rotation`, confirmada pela leitura melhor das duas posições; `rotacao` na página,
+  usada pela imagem com a caixa), bordas de tabela (palavras altas) descartadas e inclinação da folha compensada (`_skew`). Testes
+  `tests/test_remessa_busca.py` (fictícios). DIGITAR (pedido do usuário: páginas ruins): `digitar/` (`type_value`, conferido pelo tipo,
+  `digitado: true`, origem = página aberta) e `salarios/mes/` (`set_salary`, substitui o mês; DESCONTO ÷ alíquota; vazio apaga).
+  ZOOM: imagem da página com `largura` e recorte em volta da caixa (também em página endireitada; `inteira=1`), tela com +/− e "Ampliar".
+  SÓ SALÁRIOS: card na `/deliberacao260` → `/deliberacao260/salarios/[id]` (`SalaryOnly`): lê as fichas e chama `salarios/automatico/`
+  (`auto_salaries`: por página, linhas de BASE ou senão de DESCONTO previdenciário; ficha anual = uma linha; impressão antiga = todas as
+  linhas dos blocos, mensal + complementar SOMAM no mês — `cell_value`; ano impossível corrigido por `_file_years`); matrícula/processo
+  informados na tela (`salcontr/?matricula&processo`). Orientação da página: a que o Tesseract LÊ melhor (pontos por palavra), não só a
+  detecção (que erra). Ficha real de 36 págs: 284 meses de 1998 a 2025. Próximas etapas: arquivos Tempo/Última remuneração/Proventos/Acumulação a partir das
+  escolhas e levar as escolhas à concessão (`prefill`).
+  CONFERÊNCIA POR TÓPICO (`components/leitura/pages.tsx`, `SPEC`): cada dado UMA linha, tirado do documento definido pela
+  equipe (nome/cargo/matrícula/lotação/nº do processo/atos/proventos = Portaria; CPF/RG/nascimento = identidade/certidão;
+  admissão/PIS = contracheque; última remuneração = contracheque da atividade mais recente; CTC = uma linha por certidão);
+  confirmar a linha confirma as cópias iguais e ignora as diferentes (mostradas como "diferente em ... usar este");
+  dado da tabela não achado = linha "não localizado". "Validar tudo" (`confirmar-tudo/`) confirma todos os pendentes.
   "Limpar leituras" (`leituras/limpar/`, editar): em aberto → DESCARTADO e todas `archived=True` (fora da lista;
   `?arquivadas=1` = "Mostrar antigas"); nada é apagado.
 - `reports` (relatórios): catálogo em `apps/reports/registry.py` (`@report(codigo, modulo, titulo, descricao, filtros)`
@@ -381,6 +426,10 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   Rejeições/Pendências ocultos); Concessão › "Suspender, cessar ou reverter" (`/concessao/beneficios`,
   `BenefitsScreen area="concessao"`) substitui Suspensão/Cessação/Reversão; Auditoria = um item (filtros na tela).
   Guia "Como fazer (passo a passo)" em `/guia` (rotinas com links por permissão).
+- EXCLUSÃO PELO MASTER (`core/exclusao_master.py`, endpoint `admin/exclusao/`, botão `components/shared/master-delete.tsx`
+  em todas as telas `RegistryPage`): só MASTER, senha + motivo; o registro é achado pelo endereço da API da tela
+  (`resolve`), sempre da instituição corrente; prévia lista o que sai em cascata; PROTECT = recusa com quem usa;
+  nunca auditoria/usuários/perfis/instituição; os dados apagados vão para a auditoria. Outras telas: usar o mesmo botão.
 - Frontend: abas de telas abertas (estilo navegador) em `components/layout/page-tabs.tsx` (guardadas no
   localStorage por usuário; o título vem do `PageHeader`; abas VIVAS: cada aba guarda a sua tela montada e escondida com o
   `LayoutRouterContext`/caminho/parâmetros congelados — volta como foi deixada; fechar a aba descarta). Cadastros simples usam `components/shared/registry-page.tsx` (lista + `FormDialog`); códigos das tabelas

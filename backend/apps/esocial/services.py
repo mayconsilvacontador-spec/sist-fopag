@@ -162,6 +162,9 @@ def generate_payroll(run, user=None) -> dict:
 
     if run.status not in (RunStatus.FECHADA, RunStatus.PAGA):
         raise BusinessRuleError("O S-1207 é gerado a partir de folha FECHADA (e o S-1210, de folha PAGA).")
+    if run.kind == "SUPLEMENTAR":
+        raise BusinessRuleError("O eSocial ainda não gera evento de folha suplementar: ela exige retificar o S-1207 da "
+                                "competência, juntando os demonstrativos. Trate no transmissor até esta etapa ficar pronta.")
     out = {"S-1207": 0, "S-1210": 0}
     per = builders.period_of(run)[1]
     people = {e.beneficiary_id: e.beneficiary for e in run.entries.select_related("beneficiary", "benefit")}

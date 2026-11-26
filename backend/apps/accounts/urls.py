@@ -16,4 +16,5 @@ urlpatterns = [
     path("roles/<uuid:pk>/permissions/", views.RolePermissionsView.as_view(), name="role-permissions"),
     path("permissions/matrix/", views.PermissionMatrixView.as_view(), name="permission-matrix"),
     path("users-summary/", views.MembershipSummaryView.as_view(), name="users-summary"),
+    path("admin/exclusao/", views.MasterDeleteView.as_view(), name="master-delete"),
 ] + router.urls

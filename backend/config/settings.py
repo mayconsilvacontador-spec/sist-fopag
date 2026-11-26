@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     "apps.portal",
     "apps.reports",
     "apps.provadevida",
+    "apps.processofolha",
     "apps.recadastramento",
     "apps.comprev",
     "apps.leitura",

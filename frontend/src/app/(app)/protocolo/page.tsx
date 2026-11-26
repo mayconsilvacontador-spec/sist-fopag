@@ -6,6 +6,7 @@ import useSWR from "swr";
 import { toast } from "sonner";
 import { Loader2, Plus, Search } from "lucide-react";
 
+import { PayrollOpenForm } from "@/components/folha/processos";
 import { DeadlineBadge, StatusBadge } from "@/components/protocolo/deadline-badge";
 import { useSession } from "@/components/providers/session-provider";
 import { EmptyRow, ErrorState, LoadingRows } from "@/components/shared/data-states";
@@ -128,6 +129,7 @@ function Protocol() {
 }
 
 function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: ProcessRow) => void }) {
+  const { can } = useSession();
   const types = useSWR<Paginated<ProcessTypeRow>>("protocol/process-types?ativos=1&page_size=200", fetcher);
   // Todos os setores ativos (os do usuário primeiro): qualquer setor pode abrir processo para outro
   const sectors = useSWR<(Sector & { meu: boolean })[]>("protocol/sectors/destinos", fetcher);
@@ -157,6 +159,7 @@ function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: 
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (payroll) return;  // a folha tem o seu próprio botão de abrir
     setBusy(true);
     setErrors({});
     try {
@@ -177,6 +180,8 @@ function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: 
   };
 
   const type = types.data?.results.find((t) => t.id === f.process_type);
+  const payroll = !!type?.is_payroll;
+  const typeList = types.data?.results.filter((t) => !t.is_payroll || can("ativos.processos_folha", "incluir"));
 
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
@@ -196,7 +201,7 @@ function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: 
               hint={type ? `Prazo: ${type.deadline_days} dia(s) ${type.business_days ? "úteis" : "corridos"}` : undefined}>
               <Select id="o-type" value={f.process_type} onChange={set("process_type")} required>
                 <option value="">Selecione</option>
-                {types.data?.results.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                {typeList?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
               </Select>
             </FormField>
             <FormField label="Setor de destino" htmlFor="o-sector" required error={errors.sector}
@@ -205,6 +210,8 @@ function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: 
                 {ordered.map((s) => <option key={s.id} value={s.id}>{s.code} - {s.name}{s.meu ? " (meu setor)" : ""}</option>)}
               </Select>
             </FormField>
+            {payroll && <PayrollOpenForm setor={f.sector} onClose={onClose} />}
+            {!payroll && <>
             <FormField label="Assunto" htmlFor="o-subject" required error={errors.subject} className="sm:col-span-2">
               <Input id="o-subject" value={f.subject} onChange={set("subject")} required />
             </FormField>
@@ -227,11 +234,12 @@ function OpenDialog({ onClose, onOpened }: { onClose: () => void; onOpened: (p: 
             <FormField label="Descrição / requerimento" htmlFor="o-desc" className="sm:col-span-2">
               <Textarea id="o-desc" value={f.description} onChange={set("description")} />
             </FormField>
+            </>}
           </DialogBody>
-          <DialogFooter>
+          {!payroll && <DialogFooter>
             <Button variant="outline" onClick={onClose}>Cancelar</Button>
             <Button type="submit" disabled={busy || !sectors.data?.length}>{busy && <Loader2 className="animate-spin" />} Abrir processo</Button>
-          </DialogFooter>
+          </DialogFooter>}
         </form>
       </DialogContent>
     </Dialog>

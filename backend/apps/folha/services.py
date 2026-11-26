@@ -109,6 +109,8 @@ def get_or_create_competence(institution, year: int, month: int):
 def open_run(institution, *, year: int, month: int, payroll_group, kind: str = RunKind.MENSAL) -> PayrollRun:
     if payroll_group.institution_id != institution.pk or not payroll_group.active:
         raise BusinessRuleError("Folha (massa) inválida ou inativa.")
+    if kind == RunKind.SUPLEMENTAR:
+        raise BusinessRuleError("A folha suplementar é aberta em Folha de Pagamento › Processos de folha, com motivo e fundamento.")
     if kind == RunKind.DECIMO and month not in (11, 12):
         raise BusinessRuleError("A folha de 13º deve ser aberta em novembro ou dezembro.")
     comp = get_or_create_competence(institution, year, month)
@@ -134,6 +136,35 @@ def open_run(institution, *, year: int, month: int, payroll_group, kind: str = R
     return run
 
 
+@transaction.atomic
+def open_supplementary(institution, *, year: int, month: int, payroll_group, data: dict) -> PayrollRun:
+    """Suplementar: quantas forem necessárias na mesma competência, cada uma com número (sequência) e justificativa."""
+    if payroll_group.institution_id != institution.pk or not payroll_group.active:
+        raise BusinessRuleError("Folha (massa) inválida ou inativa.")
+    comp = get_or_create_competence(institution, year, month)
+    last = (PayrollRun.objects.filter(competence=comp, payroll_group=payroll_group, kind=RunKind.SUPLEMENTAR)
+            .order_by("-sequence").first())
+    main = PayrollRun.objects.filter(competence=comp, payroll_group=payroll_group, kind=RunKind.MENSAL).first()
+    run = PayrollRun.objects.create(institution=institution, competence=comp, payroll_group=payroll_group,
+                                    kind=RunKind.SUPLEMENTAR, sequence=(last.sequence + 1) if last else 1,
+                                    main_run=data.pop("main_run", None) or main, supplement=data)
+    log_event("CREATE", module="folha.folha_mensal", obj=run, object_repr=f"{run} nº {run.sequence}",
+              justification=data.get("motivo", ""))
+    return run
+
+
+def _require_main_closed(run: PayrollRun):
+    """O IRRF da suplementar soma o que já foi pago no mês: a folha mensal da competência tem de estar fechada antes."""
+    main = PayrollRun.objects.filter(competence=run.competence, payroll_group=run.payroll_group, kind=RunKind.MENSAL).first()
+    if main is None or main.status not in (RunStatus.FECHADA, RunStatus.PAGA):
+        raise BusinessRuleError(f"Feche antes a folha mensal de {run.competence} ({run.payroll_group.code}): a suplementar "
+                                "soma ao que já foi pago no mês para calcular o IRRF sem duplicar.")
+    earlier = PayrollRun.objects.filter(competence=run.competence, payroll_group=run.payroll_group, kind=RunKind.SUPLEMENTAR,
+                                        sequence__lt=run.sequence).exclude(status__in=[RunStatus.FECHADA, RunStatus.PAGA]).first()
+    if earlier:
+        raise BusinessRuleError(f"Feche antes a suplementar nº {earlier.sequence} desta competência.")
+
+
 def _bank_snapshot(person, on: date) -> dict:
     from apps.people.models import BankAccount
 
@@ -155,9 +186,13 @@ def calculate(run: PayrollRun) -> PayrollRun:
                                 "Para corrigir, reabra a folha (com justificativa).")
     from .models import Difference
 
-    Difference.objects.filter(paid_run=run, status="PENDENTE").update(paid_run=None)  # recálculo escolhe de novo
     ctx = engine.Context(run)
-    slips = engine.calculate_decimo(ctx) if run.kind == RunKind.DECIMO else engine.calculate_monthly(ctx)
+    if run.kind == RunKind.SUPLEMENTAR:  # as diferenças da suplementar foram escolhidas à mão: continuam nela
+        _require_main_closed(run)
+        slips = engine.calculate_supplementary(ctx)
+    else:
+        Difference.objects.filter(paid_run=run, status="PENDENTE").update(paid_run=None)  # recálculo escolhe de novo
+        slips = engine.calculate_decimo(ctx) if run.kind == RunKind.DECIMO else engine.calculate_monthly(ctx)
     run.entries.all().delete()
     totals = {"beneficiarios": 0, "proventos": ZERO, "descontos": ZERO, "liquido": ZERO, "sem_conta": 0,
               "liquido_negativo": 0, "aposentados": 0, "pensionistas": 0}
@@ -173,7 +208,7 @@ def calculate(run: PayrollRun) -> PayrollRun:
             totals["liquido_negativo"] += 1
         pe = PayrollEntry.objects.create(
             institution=run.institution, run=run, benefit=b, beneficiary=b.beneficiary, gross=gross, discounts=disc,
-            net=gross - disc, ir_base=Decimal(s.memory.get("irrf" if run.kind == RunKind.MENSAL else "irrf_13", {})
+            net=gross - disc, ir_base=Decimal(s.memory.get("irrf_13" if run.kind == RunKind.DECIMO else "irrf", {})
                                               .get("base", "0")),
             rpps_base=s.rpps_base, bank=bank, memory=s.memory, warnings=s.warnings)
         PayrollItem.objects.bulk_create([
@@ -194,6 +229,9 @@ def calculate(run: PayrollRun) -> PayrollRun:
     run.save()
     _log(run, "cálculo", "folha.calculo", extra={"beneficiarios": totals["beneficiarios"],
                                                  "liquido": str(totals["liquido"])})
+    from apps.processofolha import hooks
+
+    hooks.on_calculated(run)
     return run
 
 
@@ -201,9 +239,13 @@ def calculate(run: PayrollRun) -> PayrollRun:
 def check(run: PayrollRun, user) -> PayrollRun:
     if run.status != RunStatus.CALCULADA:
         raise BusinessRuleError("Só é possível conferir uma folha calculada.")
+    from apps.processofolha import hooks
+
+    hooks.before_check(run)
     run.status, run.checked_by, run.checked_at = RunStatus.CONFERIDA, user, timezone.now()
     run.save(update_fields=["status", "checked_by", "checked_at", "updated_at"])
     _log(run, "conferência", "folha.conferencia")
+    hooks.on_checked(run, user)
     return run
 
 
@@ -212,6 +254,9 @@ def close(run: PayrollRun, user) -> PayrollRun:
     run = PayrollRun.objects.select_for_update().get(pk=run.pk)
     if run.status != RunStatus.CONFERIDA:
         raise BusinessRuleError("A folha precisa estar conferida para ser fechada.")
+    from apps.processofolha import hooks
+
+    hooks.before_close(run)
     effects = []
     for item in PayrollItem.objects.filter(entry__run=run, source_entry__isnull=False).select_related("source_entry"):
         e = item.source_entry
@@ -231,6 +276,7 @@ def close(run: PayrollRun, user) -> PayrollRun:
     run.close_effects = {"parcelas": effects, "diferencas": paid_diffs}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("CLOSE", module="folha.fechamento", obj=run, object_repr=str(run))
+    hooks.on_closed(run, user)
     return run
 
 
@@ -246,6 +292,11 @@ def reopen(run: PayrollRun, justification: str) -> PayrollRun:
         status=RunStatus.ABERTA).first()
     if later:
         raise BusinessRuleError(f"Existe folha posterior já calculada ({later.competence}). Reabra-a antes.")
+    if run.kind != RunKind.SUPLEMENTAR and run.supplements.exclude(status=RunStatus.ABERTA).exists():
+        raise BusinessRuleError("Esta folha tem suplementar calculada ou fechada na mesma competência. Reabra ou exclua a suplementar antes.")
+    from apps.processofolha import hooks
+
+    hooks.before_reopen(run)
     for eff in (run.close_effects or {}).get("parcelas", []):
         e = Entry.objects.filter(pk=eff["entry"]).first()
         if e:
@@ -259,6 +310,7 @@ def reopen(run: PayrollRun, justification: str) -> PayrollRun:
     run.status, run.closed_by, run.closed_at, run.close_effects = RunStatus.CONFERIDA, None, None, {}
     run.save(update_fields=["status", "closed_by", "closed_at", "close_effects", "updated_at"])
     log_event("REOPEN", module="folha.reabertura", obj=run, object_repr=str(run), justification=justification)
+    hooks.on_reopened(run, justification)
     return run
 
 
@@ -269,6 +321,9 @@ def mark_paid(run: PayrollRun, payment_date: date) -> PayrollRun:
     run.status, run.payment_date = RunStatus.PAGA, payment_date
     run.save(update_fields=["status", "payment_date", "updated_at"])
     _log(run, f"pagamento em {payment_date:%d/%m/%Y}", "folha.fechamento")
+    from apps.processofolha import hooks
+
+    hooks.on_paid(run)
     return run
 
 
@@ -301,6 +356,11 @@ def delete_run(run: PayrollRun, user, justification: str, password: str) -> None
         raise BusinessRuleError("A folha gerou contribuições na Arrecadação. Inative-as antes.")
     if EsocialEvent.objects.filter(object_id__startswith=f"{run.pk}:").exists():
         raise BusinessRuleError("A folha já gerou eventos do eSocial; não pode ser excluída.")
+    if run.supplements.exists():
+        raise BusinessRuleError("Esta folha tem suplementar ligada a ela. Exclua a suplementar antes.")
+    from apps.processofolha import hooks
+
+    hooks.before_delete(run)
     for eff in (run.close_effects or {}).get("parcelas", []):
         e = Entry.objects.filter(pk=eff["entry"]).first()
         if e:
@@ -311,6 +371,7 @@ def delete_run(run: PayrollRun, user, justification: str, password: str) -> None
     log_event("DELETE", module="folha.folha_mensal", obj=run, object_repr=f"{run} — exclusão",
               justification=justification.strip(),
               extra={"situacao": run.status, "beneficiarios": beneficiarios, "totais": run.totals or {}})
+    run.entries.all().delete()  # contracheques antes dos lançamentos da suplementar, que eles referenciam
     run.delete()
 
 

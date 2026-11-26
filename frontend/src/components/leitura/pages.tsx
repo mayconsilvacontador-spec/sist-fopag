@@ -414,7 +414,19 @@ export function JobView({ id, onChanged }: { id: string; onChanged: () => void }
   const p = data.andamento;
   const bar = p.motor === "LOCAL" && p.paginas ? (100 * p.paginas_lidas) / p.paginas : p.total ? (100 * p.lidos) / p.total : 0;
   const editable = data.status === "CONFERENCIA" && can("concessao.leitura", "editar");
-  const pending = data.arquivos.flatMap((f) => f.documentos.flatMap((d) => d.campos)).filter((c) => !c.confirmado && !c.ignorado).length;
+  const pendingFields = data.arquivos.flatMap((f) => f.documentos.flatMap((d) => d.campos)).filter((c) => !c.confirmado && !c.ignorado);
+  const pending = pendingFields.length;
+  const validarTudo = async () => {
+    const fracos = pendingFields.filter((c) => c.confianca !== "alta").length;
+    const msg = `Validar ${pending} dado(s) ainda não conferido(s)?` + (fracos
+      ? `\n\n${fracos} deles têm confiança MÉDIA ou BAIXA (a leitura pode ter errado). Confira esses antes, se puder.` : "")
+      + "\n\nOs dados ignorados continuam ignorados. Fica registrado na auditoria.";
+    if (!window.confirm(msg)) return;
+    try {
+      const r = await api<{ confirmados: number }>(`leitura/leituras/${id}/confirmar-tudo`, { method: "POST", body: {} });
+      toast.success(`${r.confirmados} dado(s) validado(s).`); await mutate(); onChanged();
+    } catch (err) { toast.error((err as Error).message); }
+  };
   const act = async (path: string, body: object = {}) => {
     try { await api(`leitura/leituras/${id}/${path}`, { method: "POST", body }); await mutate(); onChanged(); } catch (err) { toast.error((err as Error).message); }
   };
@@ -468,6 +480,7 @@ export function JobView({ id, onChanged }: { id: string; onChanged: () => void }
         <Card>
           <CardHeader className="flex-wrap gap-2">
             <CardTitle>Dados lidos</CardTitle>
+            {editable && pending > 0 && <Button size="sm" onClick={validarTudo} className="ml-auto"><CheckCheck /> Validar tudo ({pending})</Button>}
             <div className="flex rounded-md border p-0.5 text-xs">
               {([["topico", "Por tópico"], ["documento", "Por documento"]] as const).map(([v, l]) => (
                 <button key={v} type="button" onClick={() => setMode(v)}
@@ -624,11 +637,115 @@ function topicOf(d: Doc, c: Field): number {
   return 0;
 }
 
+// ------------------------------------------------------------------ de onde vem cada dado (critério da equipe da PREVIBAM)
+type Spec = { chave: string; rotulo?: string; fontes?: string[]; uso?: "atividade" | "inativo"; porDocumento?: boolean };
+const ID_DOCS = ["RG_CPF", "CERTIDAO_CASAMENTO"];
+const SPEC: Record<number, Spec[]> = {
+  1: [
+    { chave: "pessoa.nome", fontes: ["ATO"] }, { chave: "vinculo.cargo", fontes: ["ATO"] },
+    { chave: "vinculo.matricula", fontes: ["ATO"] }, { chave: "vinculo.lotacao", fontes: ["ATO"] },
+    { chave: "processo.numero", fontes: ["ATO"] }, { chave: "pessoa.cpf", fontes: ID_DOCS },
+    { chave: "pessoa.rg_numero", fontes: ID_DOCS }, { chave: "pessoa.estado_civil", fontes: ["CERTIDAO_CASAMENTO"] },
+    { chave: "pessoa.data_nascimento", fontes: ID_DOCS }, { chave: "vinculo.data_admissao", fontes: ["CONTRACHEQUE"] },
+    { chave: "pessoa.pis_pasep", fontes: ["CONTRACHEQUE"] }, { chave: "requerimento.data", fontes: ["REQUERIMENTO"] },
+  ],
+  2: [
+    { chave: "ctc.periodo_inicio", fontes: ["CTC"], porDocumento: true }, { chave: "ctc.periodo_fim", fontes: ["CTC"], porDocumento: true },
+    { chave: "ctc.orgao_emissor", fontes: ["CTC"], porDocumento: true }, { chave: "ctc.regime_origem", fontes: ["CTC"], porDocumento: true },
+  ],
+  3: [
+    { chave: "contracheque.competencia", rotulo: "Mês e ano da última remuneração (antes da inativação)", fontes: ["CONTRACHEQUE"], uso: "atividade" },
+    { chave: "contracheque.total_proventos", rotulo: "Última remuneração na atividade", fontes: ["CONTRACHEQUE"], uso: "atividade" },
+  ],
+  5: [
+    { chave: "ato.integralidade", fontes: ["ATO"] }, { chave: "ato.valor_proventos", fontes: ["ATO"] },
+    { chave: "calculo.valor_total", fontes: ["MEMORIA_CALCULO"] },
+    { chave: "contracheque.situacao", fontes: ["CONTRACHEQUE"], uso: "inativo" },
+  ],
+  6: [
+    { chave: "ato.tipo_beneficio", fontes: ["ATO"] }, { chave: "ato.fundamentacao", fontes: ["ATO"] },
+    { chave: "ato.data", fontes: ["ATO"] }, { chave: "ato.numero", fontes: ["ATO"] }, { chave: "ato.vigencia", fontes: ["ATO"] },
+  ],
+  7: [{ chave: "declaracao.acumula", fontes: ["DECLARACAO_ACUMULACAO"] }],
+  8: [
+    { chave: "regencia.periodo_inicio", fontes: ["DECLARACAO_REGENCIA"] }, { chave: "regencia.periodo_fim", fontes: ["DECLARACAO_REGENCIA"] },
+    { chave: "regencia.total_dias", fontes: ["DECLARACAO_REGENCIA"] },
+  ],
+};
+const DIGITS = ["cpf", "matricula", "pis_pasep", "rg_numero", "numero"];
+const SPEC_LABEL: Record<string, string> = {
+  "pessoa.nome": "Nome", "vinculo.cargo": "Cargo", "vinculo.matricula": "Matrícula", "vinculo.lotacao": "Lotação",
+  "processo.numero": "Nº do processo", "pessoa.cpf": "CPF", "pessoa.rg_numero": "RG", "pessoa.estado_civil": "Estado civil",
+  "pessoa.data_nascimento": "Data de nascimento", "vinculo.data_admissao": "Data de admissão / início do exercício",
+  "pessoa.pis_pasep": "PIS/PASEP", "requerimento.data": "Data do requerimento", "ctc.periodo_inicio": "Início do período certificado",
+  "ctc.periodo_fim": "Fim do período certificado", "ctc.orgao_emissor": "Órgão emissor", "ctc.regime_origem": "Regime de origem (RGPS ou RPPS)",
+  "contracheque.competencia": "Competência", "contracheque.total_proventos": "Total de proventos", "ato.integralidade": "Integralidade",
+  "ato.valor_proventos": "Valor dos proventos", "calculo.valor_total": "Total calculado", "contracheque.situacao": "Situação no contracheque",
+  "ato.tipo_beneficio": "Benefício concedido", "ato.fundamentacao": "Fundamentação", "ato.data": "Data do ato", "ato.numero": "Nº do ato",
+  "ato.vigencia": "Vigência do ato (data de validade)", "declaracao.acumula": "Acumula cargo/benefício?",
+  "regencia.periodo_inicio": "Início da regência", "regencia.periodo_fim": "Fim da regência", "regencia.total_dias": "Total de dias de regência",
+};
+const DOC_LABEL: Record<string, string> = {
+  ATO: "Ato de concessão (Portaria)", RG_CPF: "Identidade / CNH", CERTIDAO_CASAMENTO: "Certidão de casamento",
+  CONTRACHEQUE: "Contracheque", REQUERIMENTO: "Requerimento", CTC: "CTC", MEMORIA_CALCULO: "Minuta / planilha de cálculo",
+  DECLARACAO_ACUMULACAO: "Declaração de não acumulação", DECLARACAO_REGENCIA: "Declaração de regência / magistério",
+};
+const normValue = (chave: string, v: string) => (DIGITS.some((d) => chave.endsWith(d)) ? v.replace(/\D/g, "") : v.trim().toUpperCase());
+const CONF_RANK: Record<string, number> = { alta: 0, media: 1, baixa: 2 };
+const compKey = (v: string) => { const m = v.match(/(\d{1,2})\D(\d{4})/) ?? v.match(/(\d{4})-(\d{2})/); return m ? (m[2].length === 4 ? `${m[2]}${m[1].padStart(2, "0")}` : `${m[1]}${m[2]}`) : ""; };
+
+/** Uma linha por dado: o valor do documento indicado na tabela (ou, se não houver, do melhor documento) e as cópias
+ * dos outros documentos — iguais são confirmadas junto; diferentes aparecem como alternativa e são descartadas. */
+type SpecRow = { key: string; rotulo: string; main: Item; others: Item[]; preferida: boolean; fontes: string[] };
+function buildTopicRows(all: Item[]): { rows: Record<number, SpecRow[]>; missing: Record<number, Spec[]>; used: Set<string> } {
+  const rows: Record<number, SpecRow[]> = {};
+  const missing: Record<number, Spec[]> = {};
+  const used = new Set<string>();
+  const docOk = (it: Item, s: Spec) => !s.uso || (s.uso === "atividade") === (it.d.uso === "atividade");
+  for (const [nTxt, specs] of Object.entries(SPEC)) {
+    const n = Number(nTxt);
+    for (const s of specs) {
+      const cands = all.filter((it) => it.c.chave === s.chave && docOk(it, s));
+      const rank = (it: Item) => {
+        const i = (s.fontes ?? []).indexOf(it.d.tipo);
+        return [i < 0 ? 99 : i, s.uso === "atividade" ? -Number(compKey(docCompetence(it.d, all)) || 0) : 0,
+          it.c.ignorado ? 1 : 0, it.c.confirmado ? 0 : 1, CONF_RANK[it.c.confianca] ?? 3];
+      };
+      const sorted = [...cands].sort((a, b) => { const ra = rank(a), rb = rank(b); for (let k = 0; k < ra.length; k++) if (ra[k] !== rb[k]) return ra[k] - rb[k]; return 0; });
+      if (s.porDocumento) {
+        const preferred = sorted.filter((it) => (s.fontes ?? []).includes(it.d.tipo));
+        for (const it of preferred) {
+          used.add(it.c.id);
+          (rows[n] ??= []).push({ key: `${s.chave}|${it.d.id}`, rotulo: s.rotulo ?? it.c.rotulo, main: it, others: [], preferida: true, fontes: s.fontes ?? [] });
+        }
+        if (!preferred.length) (missing[n] ??= []).push(s);
+        continue;
+      }
+      if (!sorted.length) { (missing[n] ??= []).push(s); continue; }
+      sorted.forEach((it) => used.add(it.c.id));
+      const main = sorted[0];
+      (rows[n] ??= []).push({ key: s.chave, rotulo: s.rotulo ?? main.c.rotulo, main, others: sorted.slice(1),
+        preferida: !s.fontes || s.fontes.includes(main.d.tipo), fontes: s.fontes ?? [] });
+    }
+  }
+  return { rows, missing, used };
+}
+
+/** Competência do contracheque (para escolher o último da atividade). */
+function docCompetence(d: Doc, all: Item[]): string {
+  return all.find((x) => x.d.id === d.id && x.c.chave === "contracheque.competencia")?.c.valor ?? "";
+}
+
+const rowPending = (r: SpecRow) => (!r.main.c.confirmado && !r.main.c.ignorado) || r.others.some((o) => !o.c.confirmado && !o.c.ignorado);
+
 function TopicView({ job, editable, onPage, onChanged }: { job: JobDetail; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void }) {
   const docs = job.arquivos.flatMap((f) => f.documentos.map((d) => ({ file: f.id, d })));
-  const items: Record<number, Item[]> = {};
-  for (const { file, d } of docs) for (const c of d.campos) (items[topicOf(d, c)] ??= []).push({ file, d, c });
-  const pend = (n: number) => (items[n] ?? []).filter((i) => !i.c.confirmado && !i.c.ignorado).length;
+  const all: Item[] = docs.flatMap(({ file, d }) => d.campos.map((c) => ({ file, d, c })));
+  const { rows: specRows, missing, used } = buildTopicRows(all);
+  const items: Record<number, Item[]> = {};  // demais dados (fora da tabela de origem): como antes, sem repetir valor igual
+  for (const it of all) if (!used.has(it.c.id)) (items[topicOf(it.d, it.c)] ??= []).push(it);
+  const pend = (n: number) => (specRows[n] ?? []).filter(rowPending).length
+    + (items[n] ?? []).filter((i) => !i.c.confirmado && !i.c.ignorado).length;
   const extra = (n: number) => (n === 2 ? docs.filter((x) => x.d.frequencia.length).length
     : n === 3 || n === 5 ? docs.filter((x) => x.d.rubricas.length && (n === 3) === (x.d.uso === "atividade") && x.d.tipo === "CONTRACHEQUE").length
       : n === 4 ? docs.filter((x) => ["HISTORICO_CONTRIBUICOES", "FICHA_FINANCEIRA"].includes(x.d.tipo)).length : n === 9 ? docs.length : 0);
@@ -638,7 +755,10 @@ function TopicView({ job, editable, onPage, onChanged }: { job: JobDetail; edita
     <div className="divide-y border-t">
       {TOPICS.map((t) => {
         const list = items[t.n] ?? [];
-        if (!list.length && !extra(t.n)) return null;
+        const srows = specRows[t.n] ?? [];
+        const miss = missing[t.n] ?? [];
+        if (!list.length && !srows.length && !extra(t.n)) return null;
+        const total = srows.length + groupItems(list).length;
         const p = pend(t.n);
         const isOpen = Boolean(open[t.n]);
         return (
@@ -651,22 +771,41 @@ function TopicView({ job, editable, onPage, onChanged }: { job: JobDetail; edita
                 <span className="block text-sm font-semibold">{t.t}</span>
                 <span className="block truncate text-2xs text-muted-foreground">{t.hint}</span>
               </span>
-              {list.length > 0 && (p ? <Badge variant="warning">{p} a conferir</Badge> : <Badge variant="success">{list.length} conferido(s)</Badge>)}
+              {total > 0 && (p ? <Badge variant="warning">{p} a conferir</Badge> : <Badge variant="success">{total} conferido(s)</Badge>)}
               <span className={cn("text-muted-foreground transition-transform", isOpen && "rotate-90")}>›</span>
             </button>
             {isOpen && (
               <div className="pb-2">
-                {list.length > 0 && (
+                {(list.length > 0 || srows.length > 0) && (
                   <Table>
                     <TableHeader><TableRow><TableHead className="w-1/4">Dado</TableHead><TableHead>Valor lido</TableHead><TableHead className="w-16">Pág.</TableHead><TableHead className="w-20">Confiança</TableHead><TableHead className="w-28" /></TableRow></TableHeader>
-                    <TableBody>{groupItems(list).map((g) => {
+                    <TableBody>{srows.map((r) => {
+                      const { file, c, d } = r.main;
+                      const resolved = r.others.every((o) => o.c.confirmado || o.c.ignorado);
+                      const merged = { ...c, rotulo: r.rotulo, confirmado: c.confirmado && resolved };
+                      const fonteNome = (t: string) => DOC_LABEL[t] ?? all.find((x) => x.d.tipo === t)?.d.tipo_display ?? t;
+                      const origem = `${d.tipo_display}${d.uso === "atividade" ? " (atividade)" : ""}`
+                        + (r.preferida ? "" : ` — não achado em: ${r.fontes.map(fonteNome).join(", ")}`)
+                        + (r.others.length ? ` · +${r.others.length} cópia(s) em outros documentos` : "");
+                      const seen = new Set([normValue(c.chave, c.valor)]);
+                      const alternativas = r.others.filter((o) => { const k = normValue(o.c.chave, o.c.valor); if (seen.has(k) || !k) return false; seen.add(k); return true; })
+                        .map((o) => ({ valor: o.c.valor, onde: `${o.d.tipo_display} p.${o.c.pagina}` }));
+                      return <FieldRow key={r.key} job={job.id} file={file} c={merged} editable={editable} onPage={onPage} onChanged={onChanged}
+                        origem={origem} others={r.others.map((o) => o.c)} alternativas={alternativas} warnSource={!r.preferida} />;
+                    })}
+                    {groupItems(list).map((g) => {
                       const { file, c } = g[0];
                       const merged = { ...c, confirmado: g.every((x) => x.c.confirmado), ignorado: g.every((x) => x.c.ignorado) };
                       const origem = g.length === 1 ? `${g[0].d.tipo_display}${g[0].d.uso === "atividade" ? " (atividade)" : ""}`
                         : `em ${g.length} documentos: ${Array.from(new Set(g.map((x) => x.d.tipo_display))).slice(0, 3).join(", ")}${g.length > 3 ? "…" : ""} (p. ${g.map((x) => x.c.pagina).join(", ")})`;
                       return <FieldRow key={c.id} job={job.id} file={file} c={merged} editable={editable} onPage={onPage} onChanged={onChanged}
                         origem={origem} also={g.slice(1).map((x) => x.c.id)} />;
-                    })}</TableBody>
+                    })}
+                    {miss.map((m) => (
+                      <TableRow key={`miss-${m.chave}`} className="text-muted-foreground"><TableCell className="text-xs">{m.rotulo ?? SPEC_LABEL[m.chave] ?? m.chave}</TableCell>
+                        <TableCell colSpan={4} className="text-xs">não localizado{m.fontes?.length ? ` — puxar de: ${m.fontes.map((t) => DOC_LABEL[t] ?? t).join(", ")}` : ""}
+                          {" "}<span className="text-2xs">(aponte a página em “Preparação para a Deliberação 260” › ✎)</span></TableCell></TableRow>))}
+                    </TableBody>
                   </Table>)}
                 {t.n === 2 && docs.filter((x) => x.d.frequencia.length).map((x) => <FreqTable key={x.d.id} job={job.id} file={x.file} d={x.d} editable={editable} onPage={onPage} onChanged={onChanged} />)}
                 {(t.n === 3 || t.n === 5) && docs.filter((x) => x.d.tipo === "CONTRACHEQUE" && x.d.rubricas.length && (t.n === 3) === (x.d.uso === "atividade"))
@@ -709,7 +848,10 @@ function CellInput({ job, doc, index, column, value, onChanged }: { job: string;
     onChange={(e) => setV(e.target.value.replace(/\D/g, ""))} onBlur={save} onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />;
 }
 
-function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = [] }: { job: string; file: string; c: Field; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void; origem?: string; also?: string[] }) {
+function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = [], others, alternativas = [], warnSource = false }: {
+  job: string; file: string; c: Field; editable: boolean; onPage: (f: string, p: number, caixa?: number[] | null) => void; onChanged: () => void;
+  origem?: string; also?: string[]; others?: Field[]; alternativas?: { valor: string; onde: string }[]; warnSource?: boolean;
+}) {
   const [value, setValue] = useState(toBr(c.valor));
   const [busy, setBusy] = useState(false);
   useEffect(() => setValue(toBr(c.valor)), [c.valor]);
@@ -718,7 +860,23 @@ function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = []
     try {
       // linha agrupada: a mesma decisão vale para o dado repetido nos outros documentos
       const b = "valor" in body ? { ...body, valor: toIso(String((body as { valor: string }).valor)) } : body;
-      for (const campo of [c.id, ...also]) await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo, ...b } });
+      if (others) {
+        // dado da tabela de origem: decide a linha principal; cópias iguais são confirmadas e as diferentes descartadas
+        const o = b as { valor?: string; confirmar?: boolean; ignorar?: boolean };
+        const main = o.confirmar && c.ignorado ? { ...b, ignorar: false } : b;
+        await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo: c.id, ...main } });
+        const final = normValue(c.chave, o.valor ?? c.valor);
+        for (const x of others) {
+          let act: object | null = null;
+          if (o.ignorar === true) act = x.ignorado ? null : { ignorar: true };
+          else if (o.ignorar === false || o.confirmar === false) act = null;
+          else if (normValue(x.chave, x.valor) === final) act = x.confirmado && !x.ignorado ? null : { confirmar: true, ...(x.ignorado ? { ignorar: false } : {}) };
+          else act = x.ignorado ? null : { ignorar: true };
+          if (act) await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo: x.id, ...act } });
+        }
+      } else {
+        for (const campo of [c.id, ...also]) await api(`leitura/leituras/${job}/campo`, { method: "POST", body: { campo, ...b } });
+      }
       onChanged();
     }
     catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
@@ -728,7 +886,7 @@ function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = []
     <TableRow className={cn(c.ignorado && "opacity-50", c.confirmado && !c.ignorado && "bg-success-soft/40")}>
       <TableCell className="text-xs" title={c.trecho && c.trecho !== c.valor ? `Trecho do documento: “${c.trecho}”` : undefined}>
         <div className="font-medium">{c.rotulo}</div>
-        {origem ? <div className="text-2xs text-muted-foreground">{origem}</div>
+        {origem ? <div className={cn("text-2xs", warnSource ? "text-warning" : "text-muted-foreground")}>{origem}</div>
           : c.trecho && c.trecho !== c.valor && <div className="text-2xs text-muted-foreground">“{c.trecho.slice(0, 80)}”</div>}</TableCell>
       <TableCell>{editable && !c.ignorado
         ? <Input className={cn("h-7 text-xs", changed && "border-warning")} value={value} onChange={(e) => setValue(e.target.value)}
@@ -737,7 +895,10 @@ function FieldRow({ job, file, c, editable, onPage, onChanged, origem, also = []
         : <span className="text-xs">{toBr(c.valor)}</span>}
         {c.original !== c.valor && !c.manual && <div className="text-2xs text-muted-foreground">lido: {toBr(c.original)}</div>}
         {c.manual && <div className="text-2xs text-info">informado pela equipe</div>}
-        {c.ignorado && c.motivo && <div className="text-2xs text-muted-foreground">{c.motivo}</div>}</TableCell>
+        {c.ignorado && c.motivo && <div className="text-2xs text-muted-foreground">{c.motivo}</div>}
+        {alternativas.map((a) => (
+          <div key={a.valor} className="text-2xs text-warning">diferente em {a.onde}: <b>{toBr(a.valor)}</b>
+            {editable && !c.ignorado && <button type="button" className="ml-1 text-primary underline" onClick={() => setValue(toBr(a.valor))}>usar este</button>}</div>))}</TableCell>
       <TableCell><button type="button" className="text-xs text-primary underline" title={c.caixa ? "Ver o trecho destacado" : "Ver a página"} onClick={() => onPage(file, c.pagina, c.caixa)}>{c.pagina}{c.caixa ? " 🔍" : ""}</button></TableCell>
       <TableCell><Badge variant={CONF[c.confianca]}>{c.confianca}</Badge></TableCell>
       <TableCell className="text-right">{editable && (

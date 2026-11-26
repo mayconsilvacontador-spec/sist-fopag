@@ -101,3 +101,22 @@ def test_aliquotas_e_lancamento_manual(institution, master, consulta, client_for
     ctr = {i["competencia"]: i for i in c.get(f"{URL}/{p.pk}/contribuicoes/").json()["competencias"]}
     assert ctr["05/2019"]["diferenca"] == "0.00" and ctr["06/2019"]["diferenca"] == "-30.00"
     assert ctr["07/2019"]["fonte"] == "HISTORICO" and "desconto não informado" in ctr["07/2019"]["avisos"][0]
+
+
+def test_meses_so_com_base_no_historico_nao_viram_diferenca(institution):
+    """Histórico contributivo traz só a base: desconto desconhecido (não zero), fora da Diferença; alíquota da época."""
+    from apps.pessoal.ficha import contributions
+
+    set_parameter(institution, "folha.aliquota_segurado", "0.05", date(1997, 10, 1))
+    set_parameter(institution, "folha.aliquota_segurado", "0.11", date(2005, 9, 1), change_reason="Lei fictícia")
+    p = person(institution, 450000001, "Servidora Histórico Fictício", date(1970, 1, 1))
+    for comp in (date(2004, 3, 1), date(2010, 3, 1)):
+        ContributionSalary.objects.create(institution=institution, person=p, competence=comp, regime="RPPS",
+                                          amount=Decimal("1000.00"))
+    r = contributions(p)
+    by = {c["competencia"]: c for c in r["competencias"]}
+    assert by["03/2004"]["aliquota_legal"] == "5.00" and by["03/2004"]["devido"] == "50.00"
+    assert by["03/2010"]["aliquota_legal"] == "11.00" and by["03/2010"]["devido"] == "110.00"
+    assert by["03/2010"]["descontado"] is None and by["03/2010"]["diferenca"] is None
+    assert Decimal(r["totais"]["diferenca"]) == 0 and r["totais"]["competencias_sem_desconto_informado"] == "2"
+    assert r["totais"]["devido_sem_desconto_informado"] == "160.00"

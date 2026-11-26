@@ -115,6 +115,10 @@ class ActiveEntry(InstitutionScopedModel):
                                 verbose_name="processo do Protocolo (ato que autoriza)")
     notes = models.TextField("observações", blank=True)
     active = models.BooleanField("ativo", default=True)
+    supplement_run = models.ForeignKey("pessoal.ActiveRun", on_delete=models.CASCADE, null=True, blank=True,
+                                       related_name="supplement_entries",
+                                       verbose_name="folha suplementar (só entra nela, nunca na mensal)")
+    reference_competence = models.DateField("competência de referência (suplementar)", null=True, blank=True)
 
     class Meta:
         db_table = "active_entries"
@@ -136,6 +140,7 @@ class RunKind(models.TextChoices):
     MENSAL = "MENSAL", "Mensal"
     ADIANTAMENTO_13 = "ADIANTAMENTO_13", "Adiantamento do 13º"
     DECIMO = "DECIMO", "13º salário"
+    SUPLEMENTAR = "SUPLEMENTAR", "Suplementar"
 
 
 class ActiveRun(InstitutionScopedModel):
@@ -146,6 +151,10 @@ class ActiveRun(InstitutionScopedModel):
     month = models.PositiveSmallIntegerField("mês")
     kind = models.CharField("tipo de folha", max_length=16, choices=RunKind.choices, default=RunKind.MENSAL)
     percent = models.DecimalField("% do adiantamento", max_digits=5, decimal_places=2, null=True, blank=True)
+    sequence = models.PositiveSmallIntegerField("sequência", default=1)
+    main_run = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True, related_name="supplements",
+                                 verbose_name="folha principal (da suplementar)")
+    supplement = models.JSONField("dados da suplementar", default=dict, blank=True)
     status = models.CharField("situação", max_length=10, choices=RunStatus.choices, default=RunStatus.ABERTA)
     totals = models.JSONField("totais", default=dict, blank=True)
     warnings = models.JSONField("avisos", default=list, blank=True)
@@ -162,8 +171,8 @@ class ActiveRun(InstitutionScopedModel):
     class Meta:
         db_table = "active_runs"
         ordering = ["-year", "-month", "organ__name"]
-        constraints = [models.UniqueConstraint(fields=["institution", "organ", "year", "month", "kind"],
-                                               name="uq_active_run_kind")]
+        constraints = [models.UniqueConstraint(fields=["institution", "organ", "year", "month", "kind", "sequence"],
+                                               name="uq_active_run_kind_seq")]
 
     def __str__(self):
         kind = "" if self.kind == RunKind.MENSAL else f" ({self.get_kind_display()})"

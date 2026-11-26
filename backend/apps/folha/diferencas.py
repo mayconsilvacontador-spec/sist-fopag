@@ -74,6 +74,8 @@ def compute(benefit, *, new_amount, start, end=None, old_amount=None) -> dict:
         raise BusinessRuleError("O novo valor deve ser maior que zero.")
     if start > end:
         raise BusinessRuleError("Não há meses já pagos no período: o novo valor vale direto na próxima folha.")
+    if PayrollEntry.objects.filter(benefit=benefit, run__kind="SUPLEMENTAR", run__status__in=DONE).exists():
+        warnings.append("Este benefício já recebeu folha suplementar: confira se parte destas diferenças já foi paga nela.")
     paid = {}
     for e in (PayrollEntry.objects.filter(benefit=benefit, run__kind="MENSAL", run__status__in=DONE)
               .select_related("run__competence").prefetch_related("items__rubric")):

@@ -105,7 +105,7 @@ class _EntryViewSet(CrudNoDelete):
     def get_queryset(self):
         inst = self.get_institution()
         codes = Rubric.objects.filter(institution=inst, calc__in=self.calcs).values_list("code", flat=True)
-        qs = (Entry.objects.filter(institution=inst, rubric_code__in=list(codes))
+        qs = (Entry.objects.filter(institution=inst, rubric_code__in=list(codes), supplement_run__isnull=True)
               .select_related("benefit__beneficiary", "benefit__payroll_group", "consignee", "alimony_beneficiary"))
         term = (self.request.query_params.get("search") or "").strip()
         if term:
