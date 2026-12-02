@@ -201,7 +201,8 @@ class Parcel(InstitutionScopedModel):
     legal_basis = models.CharField("fundamentação legal", max_length=100, blank=True)
     correlation = models.CharField("verba de correlação", max_length=40, blank=True)
     percent = models.DecimalField("percentual", max_digits=7, decimal_places=3, null=True, blank=True)
-    proportionality = models.DecimalField("fator de proporcionalidade", max_digits=7, decimal_places=4, null=True,
+    proportionality = models.DecimalField("fator de proporcionalidade (fração: 0,461280 = 46,128%)", max_digits=9,
+                                          decimal_places=6, null=True,
                                           blank=True)
     amount = models.DecimalField("valor", max_digits=15, decimal_places=2)
     in_reference = models.BooleanField("integra a remuneração de referência", default=True)

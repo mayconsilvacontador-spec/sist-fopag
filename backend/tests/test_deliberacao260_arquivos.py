@@ -233,7 +233,7 @@ def test_criticas_do_manual_fatima(institution, master, consulta, client_for):
     assert "Fundamentação da data de validade" in by[1]  # obrigatória (manual II-7)
     assert "Mês e ano" in by[3]  # competência da última remuneração
     assert "Acumulação" in by[7]  # "não há acumulação" tem de ser marcado
-    assert r["erros"] > 0 and r["passos"][9]["status"] == "erro"
+    assert r["erros"] > 0 and r["passos"][10]["status"] == "erro"  # 11 = Pendências
     assert all(k["manual"] for p in r["passos"] for k in p["criticas"])  # cada crítica aponta a página do manual
     # quem só consulta não grava
     assert client_for(consulta).post(url + "passo/", {"sem_acumulacao": True}, format="json").status_code == 403
@@ -244,7 +244,7 @@ def test_criticas_do_manual_fatima(institution, master, consulta, client_for):
     assert cl.post(url + "passo/", {"validade_fundamento": "Art. 1º"}, format="json").status_code == 409
     c.analysis = {"origem": "PROCESSO_DIGITALIZADO"}
     c.save(update_fields=["analysis"])
-    r = cl.post(url + "passo/", {"validade_fundamento": "Art. 1º da Lei fictícia",
+    r = cl.post(url + "passo/", {"validade_fundamento": "Art. 1º da Lei fictícia", "integralidade": False,  # pela média
                                 "proventos": [{"nome": "Parcela Única (MÉDIA)", "valor": "5.048,54",
                                                "fundamentacao": "Art. 1º", "correlacao": "Média"}]}, format="json").json()
     assert "Fundamentação da data de validade" not in [k["campo"] for k in r["passos"][0]["criticas"]]

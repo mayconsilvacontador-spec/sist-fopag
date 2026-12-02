@@ -45,7 +45,23 @@ RPPS_MODULES = {"cadastros.instituidores", "recadastramento.beneficiarios", "eso
                 "relatorios.previdenciarios", "relatorios.beneficios", "relatorios.comprev", "portal"}
 
 
+# Edição "SIST Deliberação 260" (SIST_EDICAO=DELIBERACAO260): só a remessa ao TCE-RJ e o que ela precisa.
+DEL260_MODULES = {
+    "concessao.tce", "concessao.leitura", "concessao.rpps_config", "arrecadacao.aliquotas",
+    "auditoria", "admin.usuarios", "admin.perfis", "admin.permissoes", "admin.instituicao", "admin.parametros",
+    "admin.configuracoes",
+}
+
+
+def edition() -> str:
+    from django.conf import settings
+
+    return getattr(settings, "SIST_EDICAO", "COMPLETO") or "COMPLETO"
+
+
 def module_available(code: str, institution_kind: str | None) -> bool:
+    if edition() == "DELIBERACAO260" and code not in DEL260_MODULES:
+        return False
     mdef = MODULES_BY_CODE.get(code)
     if mdef is None or institution_kind in (None, "RPPS"):
         return True
@@ -127,6 +143,7 @@ MODULES: list[ModuleDef] = [
     _m("concessao.tce", "Envio ao TCE-RJ e julgamento", "concessao", [V, E], 4, True),
     _m("concessao.modelos", "Modelos de portaria e ofício", "concessao", CRUD, 4, True),
     _m("concessao.leitura", "Leitura inteligente de processos", "concessao", [V, I, E], 9, True),
+    _m("concessao.rpps_config", "Configuração do RPPS (Deliberação 260)", "concessao", [V, E], 9, True),
     # Folha
     _m("folha.painel", "Painel da Folha", "folha", [V], 5, True),
     _m("folha.beneficiarios", "Beneficiários", "folha", CRUD_EXP, 4, True),

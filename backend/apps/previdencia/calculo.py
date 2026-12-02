@@ -92,15 +92,24 @@ class Averages:
     `warnings` = avisos; `pendencias` = impedimentos para concessão; `memoria` = explicação do cálculo.
     """
 
-    def __init__(self, person, on: date, pt=None):
+    def __init__(self, person, on: date, pt=None, monthly_rpps: dict | None = None, institution=None):
+        """`monthly_rpps` = {competência: valor} de fora do cadastro (ex.: grade da remessa do TCE lida das fichas),
+        todos do RPPS; nesse caso `person` pode ser None e `institution` é obrigatório."""
         self.on = on
         self.warnings: list[str] = []
         self.pendencias: list[str] = []
-        inst = person.institution
+        inst = institution or person.institution
         monthly = defaultdict(Decimal)
         rgps = set()
         rpps_last = rpps_last_comp = None
-        for s in ContributionSalary.objects.filter(person=person, competence__gte=START, competence__lte=on) \
+        for comp, amount in sorted((monthly_rpps or {}).items()):
+            if START <= comp <= on:
+                comp = _month(comp)
+                monthly[comp] += amount
+                rpps_last, rpps_last_comp = amount, comp
+        base_qs = (ContributionSalary.objects.none() if monthly_rpps is not None else
+                   ContributionSalary.objects.filter(person=person))
+        for s in base_qs.filter(person=person, competence__gte=START, competence__lte=on) \
                 .order_by("competence"):
             comp = _month(s.competence)
             monthly[comp] += s.amount
@@ -144,12 +153,15 @@ class Averages:
             factors = {_month(k): v for k, v in CorrectionFactor.objects.filter(institution=inst, table_month=table)
                        .values_list("competence", "factor")}
         corrected, missing = [], []
-        for comp, value in limited.items():
+        self.rows = []  # competência, valor, limitado, fator, atualizado (para a planilha de proventos)
+        for comp, value in sorted(limited.items()):
             f = factors.get(comp)
             if f is None:
                 missing.append(comp)
                 f = Decimal(1)
             corrected.append(value * f)
+            self.rows.append({"competencia": comp, "valor": monthly[comp], "limitado": value, "fator": factors.get(comp),
+                              "atualizado": _q(value * f)})
 
         if not monthly:
             self.warnings.append("Sem salários de contribuição cadastrados — média não calculada.")

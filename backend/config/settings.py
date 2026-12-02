@@ -247,6 +247,8 @@ CONECTA_AMBIENTE = env("CONECTA_AMBIENTE", default="homologacao")
 ESOCIAL_CERT_KEY = env("ESOCIAL_CERT_KEY", default="")
 # Segredos guardados no banco (ex.: chave de API da leitura inteligente), criptografados com Fernet
 SIST_SECRETS_KEY = env("SIST_SECRETS_KEY", default="")
+# Edição da instalação: COMPLETO (todos os módulos) ou DELIBERACAO260 (só a remessa ao TCE-RJ, para qualquer RPPS)
+SIST_EDICAO = env("SIST_EDICAO", default="COMPLETO").strip().upper()
 
 # ---------------------------------------------------------------------------
 # Celery / Redis

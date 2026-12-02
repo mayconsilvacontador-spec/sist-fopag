@@ -33,6 +33,8 @@ export type Me = {
   groups: { code: string; name: string }[];
   actions: { code: string; name: string }[];
   integracoes?: { receita: boolean };
+  /** COMPLETO (todos os módulos) ou DELIBERACAO260 (edição só da remessa ao TCE-RJ). */
+  edicao?: "COMPLETO" | "DELIBERACAO260";
 };
 
 /** Dados devolvidos pela consulta de CPF na Receita (Conecta gov.br), já convertidos. */

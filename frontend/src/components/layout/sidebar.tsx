@@ -68,7 +68,7 @@ export function Sidebar() {
       collapsed ? "w-sidebar-collapsed" : "w-sidebar")}>
       <div className={cn("flex h-topbar items-center border-b border-sidebar-border", collapsed ? "justify-center" : "px-3")}>
         <Link href="/" aria-label="Painel Geral" className="min-w-0 flex-1">
-          <Logo collapsed={collapsed} crestUrl={brasaoUrl} subtitle={me?.institution?.short_name} />
+          <Logo collapsed={collapsed} crestUrl={brasaoUrl} subtitle={me?.institution?.short_name} product={me?.edicao === "DELIBERACAO260" ? "TCE 260" : undefined} />
         </Link>
       </div>
 

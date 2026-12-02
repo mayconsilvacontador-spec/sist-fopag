@@ -70,6 +70,15 @@ def MA(d) -> str:
     return d.strftime("%m%Y") if d else " " * 6
 
 
+def fatima_pct(v) -> Decimal | None:
+    """Fator de proporcionalidade no formato do FATIMA (percentual: 46,12). A concessão guarda a FRAÇÃO (0,4612); valor
+    acima de 1 já está em percentual. 100% (integral) = vazio no arquivo."""
+    if v in (None, ""):
+        return None
+    v = Decimal(str(v))
+    return (v * 100 if v <= 1 else v).quantize(Decimal("0.001"))
+
+
 def DEC3(v, n: int) -> str:
     """Número com 3 casas decimais, sem vírgula (n,nnn / nn,nnn / nnn,nnn)."""
     if v in (None, ""):
@@ -88,7 +97,7 @@ def suggested_modality(c) -> str:
     text = _plain(f"{c.legal_basis} {c.analysis.get('regra', '')}")
     # CF art. 40, § 1º, III, "b" (redação da EC 20/41) = voluntária por idade com proventos PROPORCIONAIS
     age_prop = re.search(r"\bIII\W{0,6}(ALINEA\W{0,6})?\W?B\b", text) is not None
-    prop = age_prop or any(p.proportionality and p.proportionality < 1 for p in c.parcels.all()) or "PROPORC" in text \
+    prop = age_prop or any(p.proportionality and fatima_pct(p.proportionality) < 100 for p in c.parcels.all()) or "PROPORC" in text \
         or (c.calculation.get("fator") not in (None, "", "1", 1) and Decimal(str(c.calculation.get("fator"))) < 1)
     if c.modality == Modality.COMPULSORIA:
         return "05" if prop else "04"
@@ -225,6 +234,11 @@ def _absences(c, key: str) -> list[str]:
     return [key + f"{code:02d}" + contrib + N(days, 6) for (code, contrib), days in sorted(totals.items())]
 
 
+def _pct_or_blank(v):
+    p = fatima_pct(v)
+    return p if p is not None and p < 100 else None
+
+
 def _parcel_lines(c, key: str, kind: str) -> list[str]:
     out = []
     for x in c.parcels.filter(kind=kind).order_by("created_at", "id"):
@@ -233,7 +247,7 @@ def _parcel_lines(c, key: str, kind: str) -> list[str]:
             assert len(row) == 191
         else:
             row = (key + AN(x.name, 20) + AN(x.legal_basis, 100) + AN(x.correlation, 10)
-                   + DEC3(x.proportionality, 5) + DEC3(x.percent, 6) + V(x.amount))
+                   + DEC3(_pct_or_blank(x.proportionality), 5) + DEC3(x.percent, 6) + V(x.amount))
             assert len(row) == 196
         out.append(row)
     return out
@@ -502,6 +516,183 @@ def _correlation(name: str) -> str:
     return next((c for rx, c in CORRELATIONS if re.search(rx, n)), "Outros")
 
 
+SINGLE_PARCEL = re.compile(r"PROVENTOS \(VALOR ATUAL\)|PARCELA UNICA|PROVENTOS? INTEGRA")
+
+
+def discriminate_integral(c, user=None) -> int:
+    """Portaria por INTEGRALIDADE: os proventos são discriminados com as parcelas da última remuneração que integram a
+    remuneração de referência (cada uma com a sua fundamentação e correlação). Pela MÉDIA fica a "Parcela Única
+    (MÉDIA)". Só troca quando há UMA parcela genérica e a concessão veio de processo digitalizado."""
+    from apps.audit.services import log_event
+
+    from .models import Parcel
+
+    if not c.integralidade or c.analysis.get("origem") != "PROCESSO_DIGITALIZADO":
+        return 0
+    prov = list(c.parcels.filter(kind="PROVENTO"))
+    if len(prov) > 1 or (prov and not SINGLE_PARCEL.search(_plain(prov[0].name))):
+        return 0
+    rem = list(c.parcels.filter(kind="REMUNERACAO", in_reference=True).order_by("created_at", "id"))
+    if not rem:
+        return 0
+    for p in prov:
+        p.delete()
+    for r in rem:
+        Parcel.objects.create(institution=c.institution, concession=c, kind="PROVENTO", name=r.name, legal_basis=r.legal_basis,
+                              correlation=r.correlation or _correlation(r.name), percent=r.percent, amount=r.amount)
+    log_event("UPDATE", module="concessao.tce", obj=c, object_repr=f"Proventos por integralidade discriminados — {c.process.code}",
+              extra={"parcelas": [r.name for r in rem]})
+    return len(rem)
+
+
+def _sel_money(v) -> Decimal | None:
+    s = str(v or "").strip().replace("R$", "").replace(" ", "")
+    if not s:
+        return None
+    try:
+        return Decimal(s.replace(".", "").replace(",", ".")) if "," in s else Decimal(s)
+    except Exception:
+        return None
+
+
+def from_selections(c, job, user=None) -> list[str]:
+    """Leva para a concessão o que a equipe ESCOLHEU na remessa da Deliberação 260 (busca nos documentos, com a origem
+    de cada dado): dados do ato e da validade, forma de admissão, salários mês a mês (100%), média, última remuneração,
+    fator de proporcionalidade e acumulação. Só completa o que está VAZIO (forma de admissão: a escolha da remessa vale)."""
+    from apps.employment.models import AdmissionForm
+    from apps.leitura.busca import _rubric, cell_value
+    from apps.previdencia.models import ContributionSalary
+
+    from .models import ActNature, ValidityClass
+
+    sel = job.selections or {}
+    if not sel:
+        return []
+
+    def val(key):
+        v = sel.get(key)
+        return v.get("valor") if isinstance(v, dict) else None
+
+    def dt(key):
+        v = str(val(key) or "")
+        try:
+            return date.fromisoformat(v[:10]) if len(v) >= 10 else None
+        except ValueError:
+            return None
+
+    done, fields, extra = [], [], dict(c.del260_extra or {})
+    # Passo 1 — ato, publicação, validade, requerimento, legislação, decisão judicial
+    for attr, key, label in (("act_date", "ato.data", "Data do ato"), ("publication_date", "ato.publicacao", "Data da publicação"),
+                             ("request_date", "requerimento.data", "Data do requerimento")):
+        d = dt(key)
+        if d and not getattr(c, attr):
+            setattr(c, attr, d)
+            fields.append(attr)
+            done.append(f"{label}: {d:%d/%m/%Y} (remessa)")
+    for attr, key, label, n in (("act_number", "ato.numero", "Nº do ato", 30), ("publication_media", "ato.meio_publicacao", "Meio de publicação", 150),
+                                ("local_legal_basis", "ato.legislacao_local", "Legislação local", 255)):
+        v = str(val(key) or "").strip()
+        if v and not getattr(c, attr):
+            setattr(c, attr, v[:n])
+            fields.append(attr)
+            done.append(f"{label}: {v[:n]} (remessa)")
+    nat = {x.label.lower(): x.value for x in ActNature}.get(str(val("ato.natureza") or "").lower())
+    if nat and not c.act_nature:
+        c.act_nature = nat
+        fields.append("act_nature")
+        done.append(f"Natureza do ato: {val('ato.natureza')} (remessa)")
+    # data de validade = data da publicação (memorial), salvo escolha diferente na remessa
+    vd = dt("ato.vigencia") or (c.publication_date if val("ato.classificacao_validade") in (None, "", "Data da publicação") else None)
+    if vd and not c.validity_date:
+        c.validity_date = vd
+        fields.append("validity_date")
+        done.append(f"Data de validade: {vd:%d/%m/%Y} (remessa)")
+    vc = {x.label.lower(): x.value for x in ValidityClass}.get(str(val("ato.classificacao_validade") or "").lower())
+    if not vc and c.validity_date and c.publication_date == c.validity_date:
+        vc = ValidityClass.PUBLICACAO
+    if vc and not c.validity_class:
+        c.validity_class = vc
+        fields.append("validity_class")
+        done.append(f"Classificação da data de validade: {ValidityClass(vc).label}")
+    if val("ato.decisao_judicial") == "SIM" and not c.judicial:
+        c.judicial = True
+        fields.append("judicial")
+        done.append("Decorre de decisão judicial: sim (remessa) — informe o nº do processo judicial")
+    if val("proventos.refixacao") in ("SIM", "NAO") and "refixacao" not in extra:
+        extra["refixacao"] = val("proventos.refixacao") == "SIM"
+        done.append(f"Refixação posterior à validade: {'sim' if extra['refixacao'] else 'não'} (remessa)")
+    if fields:
+        c.save(update_fields=fields + ["updated_at"])
+    # forma de admissão do vínculo (a escolha da remessa vale: o padrão do cadastro é "Concurso público")
+    form = {"concurso público": AdmissionForm.CONCURSO, "contrato temporário": AdmissionForm.CONTRATO_TEMPORARIO,
+            "contrato por prazo indeterminado": AdmissionForm.CONTRATO_INDETERMINADO,
+            "nomeação direta sem concurso público": AdmissionForm.NOMEACAO_DIRETA}.get(str(val("vinculo.forma_admissao") or "").lower())
+    if form and c.link_id and c.link.admission_form != form:
+        c.link.admission_form = form
+        c.link.save(update_fields=["admission_form", "updated_at"])
+        done.append(f"Forma de admissão: {AdmissionForm(form).label} (remessa)")
+    # Passo 4 — salários mês a mês (TODOS) e média
+    grid = sel.get("salarios") or {}
+    if grid:
+        have = set(ContributionSalary.objects.filter(person=c.person, regime="RPPS").values_list("competence", flat=True))
+        label = (c.link.organ.name if c.link_id else "")[:150]
+        new = []
+        for comp, cell in sorted(grid.items()):
+            if not cell:
+                continue
+            y, m = (int(x) for x in comp.split("-"))
+            d = date(y, m, 1)
+            amount = cell_value(cell)[0]
+            if d in have or not amount:
+                continue
+            new.append(ContributionSalary(institution=c.institution, person=c.person, competence=d, regime="RPPS",
+                                          source_label=label, amount=amount, origin="IMPORTACAO"))
+        ContributionSalary.objects.bulk_create(new)
+        if new:
+            done.append(f"Salários de contribuição: {len(new)} competência(s) da remessa")
+    media = _sel_money(val("calculo.media"))
+    if media and not extra.get("media"):
+        extra["media"] = str(media)
+        done.append(f"Média dos salários: R$ {media} (remessa)")
+    # Passo 3 — última remuneração (rubricas escolhidas na remessa)
+    rubs = [p for p in (_rubric(r.get("trecho", "")) for r in sel.get("ultima.rubricas") or []) if p]
+    if rubs and not c.parcels.filter(kind="REMUNERACAO").exists():
+        comp = str(val("ultima.competencia") or "")[:7]
+        rows = [{"nome": n, "valor": str(v), "fundamentacao": "", "correlacao": _correlation(n)} for n, v in rubs]
+        c.del260_extra = extra
+        c.save(update_fields=["del260_extra", "updated_at"])
+        set_last_remuneration(c, user, rows, "rubricas escolhidas na remessa", comp)
+        c.refresh_from_db()
+        extra = dict(c.del260_extra or {})
+        done.append(f"Última remuneração: {len(rows)} parcela(s) da remessa")
+    # Passo 5 — fator de proporcionalidade (planilha de proventos da remessa: provento ÷ base × 100)
+    if val("ato.fundamentacao_fatima") and grid:
+        from apps.leitura.busca import fatima_factor
+        from apps.leitura.planilha import calculate
+
+        try:
+            factor = fatima_factor(calculate(job))
+        except Exception:
+            factor = None
+        if factor is not None:
+            for p in c.parcels.filter(kind="PROVENTO", proportionality__isnull=True):
+                p.proportionality = (factor / 100).quantize(Decimal("0.000001"))  # fração (0,461280)
+                p.save(update_fields=["proportionality", "updated_at"])
+                done.append(f"Fator de proporcionalidade: {factor}% na parcela {p.name}")
+    # Passo 6 — acumulação
+    acc = val("acumulacao")
+    if acc == "NAO" and not c.acumulacoes and not extra.get("sem_acumulacao"):
+        extra["sem_acumulacao"] = True
+        done.append("Acumulação: não há (remessa)")
+    elif acc == "SIM" and not c.acumulacoes:
+        c.acumulacoes = [{"orgao": "", "matricula": "", "municipio": "", "cargo": ""}]
+        c.save(update_fields=["acumulacoes", "updated_at"])
+        done.append("Acumulação: declarada na remessa — complete órgão, matrícula, ente e cargo")
+    c.del260_extra = extra
+    c.save(update_fields=["del260_extra", "updated_at"])
+    return done
+
+
 def prefill_from_reading(c, user=None) -> list[str]:
     """Preenche o que estiver VAZIO na Deliberação 260 com os dados do processo lido (nada é sobrescrito):
     última remuneração (contracheque da atividade), média e fator (memória de cálculo), salários de contribuição
@@ -518,7 +709,9 @@ def prefill_from_reading(c, user=None) -> list[str]:
     if not jid:
         return []
     job = ReadingJob.objects.get(pk=jid)
-    done, extra, calc = [], dict(c.del260_extra or {}), dict(c.calculation or {})
+    done = from_selections(c, job, user)  # o que a equipe escolheu na remessa (busca) vem primeiro
+    c.refresh_from_db()
+    extra, calc = dict(c.del260_extra or {}), dict(c.calculation or {})
 
     def first(key):
         vals = [x for _, d, x in _fields(job, key) if d.get("uso") != "atividade"]
@@ -562,10 +755,14 @@ def prefill_from_reading(c, user=None) -> list[str]:
         ContributionSalary.objects.bulk_create(new)
         if new:
             done.append(f"Salários de contribuição: {len(new)} competência(s) da tabela do processo")
+    # Passo 5 — INTEGRALIDADE: os proventos são a última remuneração, discriminada parcela por parcela (as que integram)
+    n = discriminate_integral(c, user)
+    if n:
+        done.append(f"Proventos por integralidade: {n} parcela(s) da última remuneração")
     # Passo 5 — proventos pela média = "Parcela Única (MÉDIA)" (manual FATIMA II-16)
     for p in c.parcels.filter(kind="PROVENTO"):
         changed = []
-        if not (c.integralidade and c.paridade) and p.name == "Proventos (valor atual)":
+        if not c.integralidade and p.name == "Proventos (valor atual)":
             p.name, p.correlation = "Parcela Única (MÉDIA)", "Média"
             changed.append("nome")
         if not p.legal_basis and c.legal_basis:

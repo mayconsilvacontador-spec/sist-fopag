@@ -144,6 +144,7 @@ export const MENU: MenuGroup[] = [
     items: [
       // a leitura do PDF é o Passo 0 do passo a passo; o leitor avulso continua acessível pela pesquisa
       L("Processos (ler, conferir e gerar)", "/deliberacao260", "concessao.tce"),
+      L("Configuração do RPPS", "/deliberacao260/configuracao", "concessao.rpps_config"),
       H("Leitor inteligente de processos", "/concessao/leitura", "concessao.leitura"),
       H("Processos de concessão (todos)", "/concessao/processos", "concessao.processos"),
     ],

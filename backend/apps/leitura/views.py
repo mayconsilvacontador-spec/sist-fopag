@@ -101,7 +101,8 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
                           "buscar": "visualizar", "checklist": "visualizar", "selecionar": "editar", "limpar_dado": "editar",
                           "linha_tabela": "visualizar", "salarios": "editar", "salarios_remover": "editar", "salcontr": "visualizar",
                           "salarios_automatico": "editar", "digitar": "editar", "salario_mes": "editar", "arquivos_tce": "visualizar",
-                          "concluir_remessa": "editar", "reabrir_remessa": "editar"}
+                          "concluir_remessa": "editar", "reabrir_remessa": "editar",
+                          "planilha_proventos": "visualizar", "planilha_aplicar": "editar"}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -237,6 +238,23 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         from . import busca
 
         return Response(busca.add_salary_rows(self.get_object(), request.data.get("linhas") or [], request.data.get("modo"), request.user))
+
+    @action(detail=True, methods=["get"], url_path="planilha-proventos")
+    def planilha_proventos(self, request, pk=None):
+        from . import planilha
+
+        q = request.query_params
+        if q.get("formato") == "pdf":
+            resp = HttpResponse(planilha.pdf(self.get_object(), q.get("fundamentacao", "")), content_type="application/pdf")
+            resp["Content-Disposition"] = 'attachment; filename="Planilha_de_proventos.pdf"'
+            return resp
+        return Response(planilha.calculate(self.get_object(), q.get("fundamentacao", "")))
+
+    @action(detail=True, methods=["post"], url_path="planilha-proventos/aplicar")
+    def planilha_aplicar(self, request, pk=None):
+        from . import planilha
+
+        return Response(planilha.apply(self.get_object(), request.data.get("fundamentacao", ""), request.user))
 
     @action(detail=True, methods=["post"], url_path="concluir-remessa")
     def concluir_remessa(self, request, pk=None):
@@ -442,3 +460,65 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
             raise PermissionDenied("Seu perfil não pode implantar benefícios na folha.")
         confirm_password(request.user, request.data.get("password", ""))
         return Response(implant(request, self.get_object(), request.data), status=201)
+
+
+class RppsConfigView(InstitutionScopedMixin, APIView):
+    """Configuração do RPPS para a Deliberação 260. GET situação; POST {secao, ...dados, motivo?} grava uma parte."""
+
+    module_code = "concessao.rpps_config"
+    action_permissions = {"GET": "visualizar", "POST": "editar"}
+
+    def get(self, request):
+        from . import rpps
+
+        data = rpps.status(self.get_institution())
+        data["pode_criar_rpps"] = bool(request.user.is_superuser)
+        return Response(data)
+
+    def post(self, request):
+        from . import rpps
+
+        data = dict(request.data)
+        secao = str(data.pop("secao", "") or "")
+        return Response(rpps.save(self.get_institution(), secao, data, request.user))
+
+
+class RppsFactorsView(InstitutionScopedMixin, APIView):
+    """POST multipart (table_month AAAA-MM, file CSV competencia;fator): tabela de fatores de correção do RPPS."""
+
+    module_code = "concessao.rpps_config"
+    parser_classes = [MultiPartParser, FormParser]
+    action_permissions = {"POST": "editar"}
+
+    def post(self, request):
+        from datetime import date
+
+        from apps.previdencia.services import import_factors
+
+        raw = str(request.data.get("table_month") or "").strip()
+        try:
+            table = date.fromisoformat(raw + "-01" if len(raw) == 7 else raw)
+        except ValueError:
+            raise BusinessRuleError("Informe o mês da tabela (AAAA-MM).")
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise BusinessRuleError("Selecione o arquivo CSV (competencia;fator).")
+        out = import_factors(self.get_institution(), table, upload.read())
+        log_event("CREATE", module="concessao.rpps_config", obj=self.get_institution(),
+                  object_repr=f"Fatores de correção da tabela {table:%m/%Y}")
+        return Response(out)
+
+
+class RppsCreateView(InstitutionScopedMixin, APIView):
+    """POST {short_name, name, ente_name, city, uf, sigfis_code}: novo RPPS cliente (só o administrador geral)."""
+
+    module_code = "concessao.rpps_config"
+    action_permissions = {"POST": "editar"}
+
+    def post(self, request):
+        from . import rpps
+
+        if not request.user.is_superuser:
+            raise PermissionDenied("Só o administrador geral da instalação cadastra um RPPS novo.")
+        inst = rpps.create_rpps(request.data, request.user)
+        return Response({"id": str(inst.pk), "sigla": inst.short_name}, status=201)

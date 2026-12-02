@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 import useSWR from "swr";
 import {
   AlertTriangle, ArrowRight, Banknote, CalendarCheck, CalendarRange, ChevronRight, ClipboardList, FileText, HeartHandshake, Info,
@@ -56,6 +58,11 @@ const CARD_ICONS: Record<string, typeof Users> = {
 };
 
 export default function DashboardPage() {
+  const { me } = useSession();
+  const router = useRouter();
+  // edição "SIST Deliberação 260": não há painel geral; a tela inicial é a lista de remessas
+  useEffect(() => { if (me?.edicao === "DELIBERACAO260") router.replace("/deliberacao260"); }, [me?.edicao, router]);
+  if (me?.edicao === "DELIBERACAO260") return null;
   return (
     <RequirePermission module="painel">
       <Dashboard />

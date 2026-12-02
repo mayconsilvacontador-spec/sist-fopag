@@ -21,7 +21,7 @@ import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Origem = { arquivo: string; arquivo_nome: string; pagina: number; linha: number; caixa: number[] | null; trecho: string; por?: string; digitado?: boolean };
-type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean;
+type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean; opcoes?: string[] | null; sugestao?: string | null; aviso?: string | null;
   dado: null | (Origem & { valor?: string; texto?: string }) | (Origem & { valores: string[] })[] };
 type Passo = { numero: number; titulo: string; itens: Item[]; feitos: number; total: number; completo: boolean };
 type Celula = { competencia: string; valor: string | null; fontes: (Origem & { valor: string; lido: string; modo: string })[]; repetido: boolean; soma?: boolean; fora_do_padrao?: boolean } | null;
@@ -116,6 +116,9 @@ export function RemessaTce({ jobId, onReread }: { jobId: string; onReread?: () =
         onDone={(m) => { setClosing(null); mutate(); onReread?.(); if (m === "concluir") router.push("/deliberacao260"); }} />}
       <QualityMeter q={data.qualidade} onView={setVer} />
       <ExportCard base={base} pronto={data.preenchidos === data.obrigatorios} />
+      <PlanilhaCard base={base} fundamentacoes={data.passos.flatMap((p) => p.itens).find((i) => i.chave === "ato.fundamentacao_fatima")?.opcoes ?? []}
+        escolhida={(data.passos.flatMap((p) => p.itens).find((i) => i.chave === "ato.fundamentacao_fatima")?.dado as { valor?: string } | null)?.valor ?? ""}
+        onApplied={mutate} />
       {reindex.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning-border bg-warning-soft p-2 text-xs">
           <span>{reindex.length} arquivo(s) lido(s) antes da busca existir ({reindex.join(", ")}): leia de novo para poder buscar neles.</span>
@@ -174,9 +177,9 @@ const PLACEHOLDER: Record<string, string> = { data: "dd/mm/aaaa", competencia: "
 
 /** A página está ruim e a busca não acha: digita (conferido pelo tipo; fica marcado como digitado). */
 function TypeIn({ item, base, ver, onChanged }: { item: Item; base: string; ver: Ver | null; onChanged: () => void }) {
-  const [v, setV] = useState("");
+  const [v, setV] = useState(item.sugestao ?? "");
   const [busy, setBusy] = useState(false);
-  useEffect(() => setV(""), [item.chave]);
+  useEffect(() => setV(item.sugestao ?? ""), [item.chave, item.sugestao]);
   const save = async () => {
     setBusy(true);
     try {
@@ -187,9 +190,14 @@ function TypeIn({ item, base, ver, onChanged }: { item: Item; base: string; ver:
   };
   return (
     <div className="flex flex-wrap items-center gap-2 border-t pt-2">
-      <span className="text-muted-foreground">Não achou? Digite:</span>
-      {item.tipo === "sim_nao" ? (
-        <Select value={v} onChange={(e) => setV(e.target.value)} className="h-8 w-40"><option value="">Selecione</option><option value="SIM">Acumula</option><option value="NAO">Não acumula</option></Select>
+      {item.aviso && <p className="w-full rounded border border-warning/40 bg-warning-soft/40 p-1.5">{item.aviso}</p>}
+      <span className="text-muted-foreground">{item.sugestao && v === item.sugestao ? "Padrão do RPPS (confira e grave):" : "Não achou? Digite:"}</span>
+      {item.tipo === "opcao" ? (
+        <Select value={v} onChange={(e) => setV(e.target.value)} className="h-8 min-w-0 flex-1"><option value="">Selecione</option>
+          {(item.opcoes ?? []).map((o) => <option key={o} value={o}>{o}</option>)}</Select>
+      ) : item.tipo === "sim_nao" ? (
+        <Select value={v} onChange={(e) => setV(e.target.value)} className="h-8 w-40"><option value="">Selecione</option>
+          <option value="SIM">{item.chave === "acumulacao" ? "Acumula" : "Sim"}</option><option value="NAO">{item.chave === "acumulacao" ? "Não acumula" : "Não"}</option></Select>
       ) : (
         <Input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && v && save()} placeholder={PLACEHOLDER[item.tipo] ?? ""} className="h-8 min-w-0 flex-1" aria-label={`Digitar ${item.rotulo}`} />
       )}
@@ -766,5 +774,77 @@ function CloseDialog({ base, mode, faltam, onClose, onDone }: { base: string; mo
         </DialogBody>
       </DialogContent>
     </Dialog>
+  );
+}
+
+
+type Planilha = { fundamentacao: string; metodo: string; forma: string; data_base: string; reforma: string | null; antes_da_reforma: boolean;
+  competencias: number; competencias_media: number; tabela_fatores: string; media80: string | null; media100: string | null; media_usada: string | null;
+  tempo_dias: number; tempo_anos: number; periodos: { inicio: string; fim: string; dias: number; natureza: string; origem: string }[];
+  remuneracao: string | null; percentual: string | null; fracao: string | null; fator_fatima?: string | null; valor: string | null; avisos: string[];
+  salarios: { competencia: string; valor: string; fator: string; atualizado: string; usado: boolean }[] };
+const NATUREZA: Record<string, string> = { "01": "INSS iniciativa privada", "02": "INSS outros órgãos públicos", "03": "RPPS outros órgãos públicos",
+  "04": "Forças Armadas", "05": "RPPS órgão de origem", INSS_ORIGEM: "INSS órgão de origem" };
+
+/** Planilha de proventos pela legislação: média (80% maiores antes da reforma, 100% depois) e a forma de cálculo da
+ * fundamentação escolhida. "Usar na remessa" leva média, valor e parcela única (portaria fechada). */
+function PlanilhaCard({ base, fundamentacoes, escolhida, onApplied }: { base: string; fundamentacoes: string[]; escolhida: string; onApplied: () => void }) {
+  const [fund, setFund] = useState(escolhida);
+  const [r, setR] = useState<Planilha | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [ver, setVer] = useState(false);
+  useEffect(() => { if (escolhida && !fund) setFund(escolhida); }, [escolhida]); // eslint-disable-line react-hooks/exhaustive-deps
+  const calc = async () => {
+    setBusy(true);
+    try { setR(await api<Planilha>(`${base}/planilha-proventos?fundamentacao=${encodeURIComponent(fund)}`)); }
+    catch (e) { toast.error((e as Error).message); setR(null); } finally { setBusy(false); }
+  };
+  const aplicar = async () => {
+    try {
+      await api(`${base}/planilha-proventos/aplicar`, { method: "POST", body: { fundamentacao: fund } });
+      toast.success("Média, proventos e parcela única levados para a remessa.");
+      onApplied();
+    } catch (e) { toast.error((e as Error).message); }
+  };
+  const br = (v: string | null) => (v ? formatCurrency(v) : "—");
+  return (
+    <Card className="space-y-2 p-3 text-xs">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="mr-auto">
+          <div className="text-sm font-medium">Planilha de proventos (conforme a legislação)</div>
+          <div className="text-muted-foreground">Antes da reforma: média dos 80% maiores salários. Depois: 100% da média, 60% + 2% por ano acima de 20. Integralidade: última remuneração.</div>
+        </div>
+        <FormField label="Fundamentação constitucional" className="min-w-0 flex-1 sm:max-w-xl">
+          <Select value={fund} onChange={(e) => { setFund(e.target.value); setR(null); }} className="h-8">
+            <option value="">Selecione</option>{fundamentacoes.map((f) => <option key={f} value={f}>{f}</option>)}
+          </Select>
+        </FormField>
+        <Button size="sm" variant="outline" disabled={!fund || busy} onClick={calc}>{busy ? <Loader2 className="animate-spin" /> : <FileSearch />} Calcular</Button>
+      </div>
+      {r && (
+        <div className="space-y-2">
+          <div className="grid gap-2 sm:grid-cols-4">
+            {[["Valor dos proventos", br(r.valor)], ["Média usada", r.media_usada ? `${br(r.media_usada)} (${r.antes_da_reforma ? "80% maiores" : "100%"})` : "não usa média"],
+              ["Tempo de contribuição", `${r.tempo_anos} anos (${r.tempo_dias} dias)`], ["Salários na média", `${r.competencias_media} de ${r.competencias}`]].map(([k, v]) => (
+              <div key={k} className="rounded bg-muted/50 p-2"><div className="text-2xs text-muted-foreground">{k}</div><div className="font-semibold tabular-nums">{v}</div></div>))}
+          </div>
+          <p><b>Forma:</b> {r.forma}{r.percentual ? ` — ${r.percentual}%` : ""}{r.fracao ? ` — proporcionalidade ${r.fracao}` : ""}{r.fator_fatima ? ` — fator de proporcionalidade no FATIMA: ${r.fator_fatima.replace(".", ",")}` : ""}. Data-base {new Date(`${r.data_base}T12:00`).toLocaleDateString("pt-BR")}{r.reforma ? ` · reforma local ${new Date(`${r.reforma}T12:00`).toLocaleDateString("pt-BR")}` : ""}{r.tabela_fatores ? ` · fatores ${r.tabela_fatores}` : " · sem tabela de fatores (valores nominais)"}.</p>
+          {r.avisos.map((a, i) => <div key={i} className="rounded bg-warning-soft px-2 py-1 text-warning">{a}</div>)}
+          {r.periodos.length > 0 && (
+            <div className="overflow-x-auto"><table className="w-full text-2xs tabular-nums"><thead><tr className="text-muted-foreground"><th className="text-left">Período</th><th className="text-right">Dias</th><th className="text-left">Natureza</th><th className="text-left">Origem</th></tr></thead>
+              <tbody>{r.periodos.map((p, i) => <tr key={i} className="border-t"><td>{p.inicio} a {p.fim}</td><td className="text-right">{p.dias}</td><td>{NATUREZA[p.natureza] ?? p.natureza}</td><td>{p.origem}</td></tr>)}</tbody></table></div>)}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={aplicar} disabled={!r.valor}><CheckCircle2 /> Usar na remessa</Button>
+            <Button size="sm" variant="outline" onClick={() => download(`${base}/planilha-proventos?formato=pdf&fundamentacao=${encodeURIComponent(fund)}`, "Planilha_de_proventos.pdf").catch((e) => toast.error((e as Error).message))}><Download /> Planilha em PDF</Button>
+            <Button size="sm" variant="ghost" onClick={() => setVer((v) => !v)}>{ver ? "Ocultar salários" : "Ver salários da média"}</Button>
+          </div>
+          {ver && (
+            <div className="max-h-64 overflow-auto rounded border thin-scroll"><table className="w-full text-2xs tabular-nums">
+              <thead className="sticky top-0 bg-card"><tr className="text-muted-foreground"><th className="text-left">Competência</th><th className="text-right">Valor</th><th className="text-right">Fator</th><th className="text-right">Atualizado</th><th>Na média</th></tr></thead>
+              <tbody>{r.salarios.map((x) => <tr key={x.competencia} className={cn("border-t", !x.usado && "text-muted-foreground line-through decoration-1")}>
+                <td>{x.competencia}</td><td className="text-right">{br(x.valor)}</td><td className="text-right">{x.fator || "—"}</td><td className="text-right">{br(x.atualizado)}</td><td className="text-center">{x.usado ? "✓" : ""}</td></tr>)}</tbody>
+            </table></div>)}
+        </div>)}
+    </Card>
   );
 }

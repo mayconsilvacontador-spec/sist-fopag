@@ -261,3 +261,75 @@ def test_concluir_e_reabrir_a_remessa(institution, master, client_for):
     assert c.post(f"{base}/reabrir-remessa/", {"motivo": ""}, format="json").status_code == 409
     assert c.post(f"{base}/reabrir-remessa/", {"motivo": "Faltou a portaria"}, format="json").status_code == 200
     assert c.post(f"{base}/digitar/", {"item": "ato.numero", "valor": "1/2026"}, format="json").status_code == 200
+
+
+def _sel(job, **vals):
+    data = dict(job.selections or {})
+    for k, v in vals.items():
+        data[k] = v if isinstance(v, (list, dict)) and not isinstance(v, str) and k in ("salarios", "ultima.rubricas", "tempo.certidoes") else {"valor": v}
+    job.selections = data
+    job.save(update_fields=["selections"])
+
+
+def test_planilha_de_proventos_pela_legislacao(institution, master, client_for):
+    import io
+    import zipfile
+
+    from apps.leitura import planilha
+
+    set_parameter(institution, "folha.aliquota_segurado", "0.14", date(1990, 1, 1))
+    set_parameter(institution, "previdencia.inicio_rpps", "1991-04-26", date(1991, 4, 26))
+    set_parameter(institution, "previdencia.vigencia_reforma_local", "2025-06-15", date(2025, 6, 15))
+    institution.sigfis_code = "123"
+    institution.save(update_fields=["sigfis_code"])
+    job = _job(institution)
+    # 10 salários fictícios de 1.000 a 10.000 (todos do RPPS)
+    grid = {f"2015-{m:02d}": [{"valor": f"{m * 1000}.00", "arquivo": "x", "pagina": 1, "linha": m, "layout": "coluna"}] for m in range(1, 11)}
+    _sel(job, salarios=grid, **{"servidor.sexo": "FEMININO", "servidor.nascimento": "1960-03-15", "vinculo.admissao": "1985-03-01",
+                               "ato.vigencia": "2016-01-01", "processo.numero": "1/2016", "vinculo.matricula": "777",
+                               "ultima.rubricas": [{"trecho": "001 VENCIMENTO 12.000,00"}, {"trecho": "002 ADICIONAL 500,00"}]})
+    # antes da reforma: média dos 80% maiores = (3.000 + ... + 10.000) / 8 = 6.500
+    r = planilha.calculate(job, 'art. 40, § 1º, III, "a", da CRFB/88 (redação EC 41/03) – voluntária integral')
+    assert r["metodo"] == "MEDIA80" and r["competencias_media"] == 8 and r["media80"] == "6500.00" and r["valor"] == "6500.00"
+    assert sum(1 for s in r["salarios"] if s["usado"]) == 8 and r["media100"] == "5500.00"
+    # tempo: vínculo dividido na data de início do RPPS (antes = INSS Órgão de Origem)
+    nat = [(p["natureza"], p["inicio"], p["fim"]) for p in r["periodos"]]
+    assert nat == [("INSS_ORIGEM", "01/03/1985", "25/04/1991"), ("05", "26/04/1991", "31/12/2015")]
+    # integralidade = última remuneração (soma das rubricas escolhidas)
+    assert planilha.calculate(job, "art. 6º EC 41/03")["valor"] == "12500.00"
+    # depois da reforma, 60% + 2% por ano acima de 20 anos (30 anos de contribuição = 80%) da média de 100%
+    _sel(job, **{"ato.vigencia": "2026-01-01"})
+    r = planilha.calculate(job, 'art. 2º, I, da Emenda à Lei Orgânica 28/25 c/c art. 10, § 1º, I, "a" e "b", da EC 103/19')
+    assert r["tempo_anos"] == 40 and r["percentual"] == "100" and r["valor"] == "5500.00"
+    # regra anterior à reforma com data-base depois dela: aviso de direito adquirido
+    r = planilha.calculate(job, "art. 2º EC 41/03")
+    assert any("direito adquirido" in a for a in r["avisos"])
+    # usar na remessa: média, proventos e parcela única; arquivos com o tempo do órgão de origem e só os 80% maiores
+    _sel(job, **{"ato.vigencia": "2016-01-01"})
+    c = client_for(master)
+    base = f"{URL}/{job.pk}"
+    fund = 'art. 40, § 1º, III, "a", da CRFB/88 (redação EC 41/03) – voluntária integral'
+    assert c.post(f"{base}/digitar/", {"item": "ato.fundamentacao_fatima", "valor": "qualquer coisa"}, format="json").status_code == 409
+    assert c.post(f"{base}/digitar/", {"item": "ato.fundamentacao_fatima", "valor": fund}, format="json").status_code == 200
+    resp = c.post(f"{base}/planilha-proventos/aplicar/", {"fundamentacao": fund}, format="json")
+    assert resp.status_code == 200, resp.json()
+    job.refresh_from_db()
+    assert job.selections["calculo.media"]["valor"] == "6500.00" and job.selections["proventos.valor"]["valor"] == "6500.00"
+    assert job.selections["proventos.rubricas"][0]["trecho"].startswith("PARCELA UNICA (MEDIA) 6.500,00")
+    pdf = c.get(f"{base}/planilha-proventos/", {"formato": "pdf"})
+    assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
+    z = zipfile.ZipFile(io.BytesIO(c.get(f"{base}/arquivos-tce/", {"orgao": "45"}).content))
+    # TODOS os meses (100%), mesmo com média dos 80% maiores — conferido na importação real do FATIMA
+    assert len(z.read("SalContr.txt").decode("latin-1").splitlines()) == 10
+    leia = z.read("LEIA-ME.txt").decode("latin-1")
+    assert "MÉDIA (R$ 6500.00)" in leia
+    assert "matrícula 777 · órgão SIGFIS 45" in z.read("Passo1_Informacoes_iniciais.txt").decode("latin-1")
+    apos = z.read("TempServApos.txt").decode("latin-1").splitlines()
+    assert [ln[55:57] for ln in apos] == ["02", "05"]
+    prov = z.read("Provento.txt").decode("latin-1").splitlines()[0]
+    assert prov[39:59].strip() == "PARCELA UNICA (MEDIA" and prov.endswith("650000")
+    assert prov[169:174] == "     " and prov[174:180] == "      "  # integral: sem fator nem percentual
+    # pensão: o item do processo do TCE da inatividade passa a ser pedido
+    c.post(f"{base}/digitar/", {"item": "processo.tipo", "valor": "Pensão de servidor civil"}, format="json")
+    itens = [i["chave"] for p in c.get(f"{base}/checklist/").json()["passos"] for i in p["itens"]]
+    assert "pensao.processo_tce" in itens

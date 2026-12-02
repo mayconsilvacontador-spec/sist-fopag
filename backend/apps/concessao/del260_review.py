@@ -8,7 +8,8 @@ revisão 27/11/2023). Como no FATIMA (Passo "Verificar pendências"):
 Cada crítica traz a referência ao manual (página "II-n") para a equipe conferir.
 
 A tela segue os passos do FATIMA reorganizados em 10: 1 Informações iniciais, 2 Tempo de contribuição, 3 Última
-remuneração, 4 Salários de contribuição, 5 Proventos, 6 Atos, 7 Acumulação, 8 Magistério, 9 Documentos, 10 Pendências.
+remuneração, 4 Salários de contribuição, 5 Proventos, 6 Atos, 7 Acumulação, 8 Magistério, 9 Documentos, 10 Análise da
+concessão (requisitos da regra × dados, como o passo 8 do FATIMA), 11 Pendências.
 Nada aqui grava dados: `review(c)` só lê; a gravação fica em `save_step`.
 """
 import re
@@ -23,7 +24,7 @@ from .models import Modality
 
 EC20 = date(1998, 12, 16)
 STEPS = ["Informações iniciais", "Tempo de contribuição", "Última remuneração", "Salários de contribuição", "Proventos",
-         "Atos", "Acumulação", "Magistério", "Documentos", "Pendências"]
+         "Atos", "Acumulação", "Magistério", "Documentos", "Análise da concessão", "Pendências"]
 VOLUNTARY = {"01", "02", "03", "08", "09"}
 INVALIDITY = {"06", "07"}
 
@@ -112,13 +113,145 @@ def periods(c) -> list[dict]:
     return out
 
 
+# ---------------------------------------------------------------- Análise da concessão (passo 8 do FATIMA)
+# Linhas que o FATIMA mostra na "Análise de Concessão" (requisito legal × dado da remessa; "Atendido" ou "N/A").
+ANALYSIS_ROWS = [("idade", "Idade"), ("contribuicao", "Tempo de contribuição"), ("cargo", "Tempo no cargo"),
+                 ("carreira", "Tempo na carreira"), ("servico_publico", "Tempo de serviço público"),
+                 ("ingresso", "Data de ingresso no serviço público como estatutário"),
+                 ("pedagio", "Pedágio sobre o tempo de contribuição"), ("pontos", "Pontuação (idade + tempo)"),
+                 ("especial", "Requisito especial (magistério / atividade especial)"),
+                 ("validade", "Data de validade da aposentadoria")]
+_STOP = {"DA", "DE", "DO", "DOS", "DAS", "ART", "ARTS", "CF", "CRFB", "EC", "REDACAO", "COM", "E", "N", "NO", "O", "C",
+         "EMENDA", "CONSTITUCIONAL", "CONSTITUICAO", "FEDERAL", "PARAGRAFO", "INCISO", "ALINEA", "LEI", "NA", "PELA", "DADA"}
+
+
+def _tokens(s: str) -> set[str]:
+    t = re.findall(r"[A-Z0-9]+", del260._plain((s or "").replace("º", "").replace("°", "").replace("ª", "")))
+    return {x for x in t if x not in _STOP}
+
+
+def rule_for_analysis(c):
+    """(regra, origem): a escolhida para a análise > a da concessão > a que mais combina com a fundamentação do ato."""
+    from apps.previdencia.models import RetirementRule
+
+    qs = RetirementRule.objects.filter(institution=c.institution)
+    code = _extra(c).get("regra_analise")
+    if code:
+        r = qs.filter(code=code).order_by("-active").first()
+        if r:
+            return r, "escolhida"
+    if c.rule_id:
+        return c.rule, "da concessão"
+    base = _tokens(c.legal_basis or "")
+    if not base:
+        return None, ""
+    best, score = None, 0.0
+    for r in qs.filter(active=True):
+        t = _tokens(r.legal_basis or "")
+        if not t:
+            continue
+        s = len(base & t) / len(t)
+        if s > score or (s == score and best is not None and len(t) > len(_tokens(best.legal_basis))):
+            best, score = r, s
+    return (best, "pela fundamentação do ato") if best is not None and score >= 0.75 else (None, "")
+
+
+def analysis(c) -> dict:
+    """Análise da concessão como no passo 8 do FATIMA: cada requisito legal da regra (fundamentação) comparado com o
+    dado da remessa na DATA DE VALIDADE — nas regras anteriores à reforma, no último dia em que a regra vigorou (direito
+    adquirido: o cômputo do tempo para nesse dia). Só lê; usa o mesmo motor de regras da concessão."""
+    from apps.previdencia.models import RetirementRule
+    from apps.previdencia.rules import RuleEvaluator, _d
+    from apps.previdencia.tempo import PersonTime
+
+    out = {"regra": None, "origem_regra": "", "data_apuracao": None, "linhas": [], "atendida": None, "avisos": [],
+           "regras": [{"codigo": r.code, "nome": r.name, "fundamento": r.legal_basis}
+                      for r in RetirementRule.objects.filter(institution=c.institution, active=True).order_by("group", "code")],
+           "nota": "A análise prévia não impede o TCE-RJ de decidir de forma diversa ao examinar a legalidade da concessão."}
+    if c.kind != "APOSENTADORIA":
+        out["avisos"].append("A análise de requisitos é da aposentadoria.")
+        return out
+    mod = c.tce_modality or del260.suggested_modality(c)
+    if mod in INVALIDITY or c.modality == Modality.INCAPACIDADE:
+        out["avisos"].append("Invalidez: o requisito é a incapacidade atestada no laudo médico pericial (passo 1) — "
+                             "idade e tempo não se aplicam (N/A).")
+        out["linhas"] = [{"chave": k, "requisito": label, "exigido": "", "remessa": "", "situacao": "N/A"} for k, label in ANALYSIS_ROWS]
+        return out
+    if not c.validity_date or c.link_id is None:
+        out["avisos"].append("Informe a data de validade e o vínculo para analisar os requisitos.")
+        return out
+    rule, origin = rule_for_analysis(c)
+    if rule is None:
+        out["avisos"].append("A fundamentação do ato não corresponde a nenhuma regra cadastrada: escolha a regra para a análise.")
+        return out
+    on = c.validity_date
+    if rule.valid_to and on > rule.valid_to:
+        on = rule.valid_to
+        out["avisos"].append(f"Regra vigente até {rule.valid_to:%d/%m/%Y}: requisitos e tempo apurados nesse dia "
+                             "(direito adquirido — o tempo posterior não é computado).")
+    pt = PersonTime(c.person, reference_link=c.link)
+    ev = RuleEvaluator(c.person, pt, today=on)
+    met, reqs = ev.check(rule, on)
+    p, by = rule.params, {r.key: r for r in reqs}
+    rows = []
+
+    def row(key, label, exigido, remessa, ok):
+        rows.append({"chave": key, "requisito": label, "exigido": exigido, "remessa": remessa,
+                     "situacao": "N/A" if ok is None else "Atendido" if ok else "Não atendido"})
+
+    for key, label in ANALYSIS_ROWS:
+        if key in ("idade", "cargo", "carreira", "servico_publico", "pontos") and key in by:
+            r = by[key]
+            row(key, r.label, r.required, r.achieved, r.met)
+        elif key == "contribuicao" and key in by and p.get("contribuicao_tipo", "total") == "total":
+            r = by[key]
+            row(key, r.label, r.required, r.achieved, r.met)
+        elif key == "especial" and "contribuicao" in by and p.get("contribuicao_tipo", "total") != "total":
+            r = by["contribuicao"]
+            row(key, r.label, r.required, r.achieved, r.met)
+        elif key == "pedagio" and p.get("pedagio"):
+            ped = p["pedagio"]
+            r = by.get("contribuicao")
+            row(key, label, f"{ped['percentual']}% do tempo que faltava em {_d(ped['referencia']):%d/%m/%Y} "
+                f"(total exigido: {r.required if r else '—'})", r.achieved if r else "", r.met if r else None)
+        elif key == "ingresso" and (p.get("ingresso_servico_publico_ate") or p.get("ingresso_ente_antes_de")):
+            if p.get("ingresso_servico_publico_ate"):
+                lim, start = _d(p["ingresso_servico_publico_ate"]), pt.public_service_start
+                ok = start is not None and start <= lim
+                exig = f"até {lim:%d/%m/%Y}"
+            else:
+                lim, start = _d(p["ingresso_ente_antes_de"]), pt.municipal_effective_start
+                ok = start is not None and start < lim
+                exig = f"antes de {lim:%d/%m/%Y}"
+            row(key, label, exig, f"{start:%d/%m/%Y}" if start else "não informada", ok)
+        elif key == "validade":
+            if rule.valid_to:
+                exig = f"requisitos cumpridos até {rule.valid_to:%d/%m/%Y}"
+            elif rule.valid_from:
+                exig = f"a partir de {rule.valid_from:%d/%m/%Y}"
+            else:
+                exig = "—"
+            ok = rule.valid_from is None or c.validity_date >= rule.valid_from
+            row(key, label, exig, f"{c.validity_date:%d/%m/%Y}", ok)
+        else:
+            row(key, label, "", "", None)
+    out.update(regra={"codigo": rule.code, "nome": rule.name, "fundamento": rule.legal_basis}, origem_regra=origin,
+               data_apuracao=on.isoformat(), linhas=rows,
+               atendida=all(r["situacao"] != "Não atendido" for r in rows))
+    if not out["atendida"]:
+        out["avisos"].append("Há requisito não atendido com os dados cadastrados: confira o tempo (CTCs, averbações, "
+                             "afastamentos) e as datas antes de enviar — ou se a fundamentação escolhida é a certa.")
+    return out
+
+
+
 def review(c) -> dict:
     """{passos: [{numero, titulo, status, criticas}], erros, alertas, ...dados para a tela}."""
     from apps.people.models import Document
     from apps.previdencia.models import Averbacao, ContributionSalary
 
     p, link, x = c.person, c.link, _extra(c)
-    crit: dict[int, list[dict]] = {i: [] for i in range(1, 11)}
+    crit: dict[int, list[dict]] = {i: [] for i in range(1, 12)}
 
     def E(step, field, msg, page=""):
         crit[step].append({"nivel": "erro", "campo": field, "mensagem": msg, "manual": page})
@@ -236,7 +369,10 @@ def review(c) -> dict:
     if not remu:
         E(3, "Parcelas", "Discrimine as parcelas da última remuneração em atividade.", "II-13")
     for r in remu:
-        if not r.legal_basis:
+        if not r.legal_basis and not r.in_reference:
+            A(3, r.name, "Parcela que NÃO vai para a aposentadoria e sem fundamentação nos documentos: precisa de análise "
+              "jurídica (por que não integra a remuneração de referência) antes de preencher o FATIMA.", "II-13")
+        elif not r.legal_basis:
             E(3, r.name, "Fundamentação legal da parcela não informada (obrigatória).", "II-13")
         if not r.correlation:
             E(3, r.name, "Verba de correlação não informada (obrigatória).", "II-13")
@@ -269,6 +405,9 @@ def review(c) -> dict:
         if not r.correlation:
             E(5, r.name, "Verba de correlação não informada (obrigatória).", "II-16")
     total = sum((r.amount for r in prov), Decimal("0"))
+    if c.integralidade and len(prov) == 1 and del260.SINGLE_PARCEL.search(del260._plain(prov[0].name)):
+        E(5, "Parcelas", "Proventos por INTEGRALIDADE: discrimine as parcelas (as da última remuneração que integram a "
+          "remuneração de referência) — a Parcela Única (MÉDIA) é só para proventos pela média.", "II-16")
     if prov and _payroll_average(c) and not any("MEDIA" in del260._plain(r.name) for r in prov):
         A(5, "Parcelas", "Proventos pela média: o manual pede a parcela única com o nome 'Parcela Única (MÉDIA)'.", "II-16")
     if prov and c.total and total != c.total:
@@ -344,7 +483,7 @@ def review(c) -> dict:
     doc("II.06", "Identidade e CPF", True, "RG_CPF" in rtypes or {"IDENTIDADE", "CPF"} & ptypes, "II-19")
     doc("II.07", "Declaração de acumulação (ou não)", True, "DECLARACAO_ACUMULACAO" in rtypes or "DECL_ACUMUL" in ptypes, "II-20")
     doc("II.08", "Contracheque do mês anterior à inativação", True, "CONTRACHEQUE_ATIVIDADE" in rtypes, "II-20")
-    doc("II.09", "Contracheque de proventos do mês posterior à publicação", True, "CONTRACHEQUE" in rtypes, "II-20")
+    doc("II.09", "Primeiro contracheque após a aposentadoria (proventos)", True, "CONTRACHEQUE" in rtypes, "II-20")
     doc("II.10", "Demonstrativo do cálculo da média", True,
         bool(rtypes & {"HISTORICO_CONTRIBUICOES", "FICHA_FINANCEIRA", "MEMORIA_CALCULO"}), "II-20", cond=_payroll_average(c))
     doc("II.11", "Memória de cálculo dos proventos", True, "MEMORIA_CALCULO" in rtypes, "II-20")
@@ -358,13 +497,21 @@ def review(c) -> dict:
         A(9, "II.12 / II.13", "Há vantagens pessoais nos proventos: anexe o demonstrativo de cálculo e o ato de "
           "concessão de cada uma (" + ", ".join(r.name for r in extra_parcels[:4]) + ").", "II-20")
 
+    # ---------------------------------------------------------------- Passo 10 — Análise da concessão (FATIMA, passo 8)
+    an = analysis(c)
+    if c.kind == "APOSENTADORIA" and an["regra"] is None and not an["linhas"]:
+        A(10, "Regra", an["avisos"][0] if an["avisos"] else "Regra da análise não identificada.", "II-21")
+    for ln in an["linhas"]:
+        if ln["situacao"] == "Não atendido":
+            A(10, ln["requisito"], f"Não atendido na data de apuração: exigido {ln['exigido']}, remessa {ln['remessa']}.", "II-21")
+
     # ---------------------------------------------------------------- resultado
     passos = []
     for i, title in enumerate(STEPS, start=1):
-        cs = crit[i] if i < 10 else []
+        cs = crit[i] if i < 11 else []
         status = "erro" if any(k["nivel"] == "erro" for k in cs) else "alerta" if cs else "ok"
         passos.append({"numero": i, "titulo": title, "status": status, "criticas": cs})
-    allc = [dict(k, passo=i) for i in range(1, 10) for k in crit[i]]
+    allc = [dict(k, passo=i) for i in range(1, 11) for k in crit[i]]
     passos[-1]["criticas"] = allc
     passos[-1]["status"] = "erro" if any(k["nivel"] == "erro" for k in allc) else "alerta" if allc else "ok"
     return {
@@ -374,7 +521,7 @@ def review(c) -> dict:
         "periodos": pers, "averbacoes": averb, "salarios": sal_count, "documentos": docs, "arquivos_processo": files,
         "editavel": c.analysis.get("origem") == "PROCESSO_DIGITALIZADO",
         "leitura": _reading_job(c), "acumulacao_lida": _accumulation_hint(c),
-        "dados": _data(c),
+        "dados": _data(c), "analise": an,
     }
 
 
@@ -433,7 +580,8 @@ CONCESSION_FIELDS = {
 LINK_FIELDS = {"carreira": ("class_level", "text", 50), "ingresso": ("position_start", "date", 0),
                "forma_admissao": ("admission_form", "int", 0)}
 EXTRA_FIELDS = {"ultima_remuneracao_competencia": 7, "sem_acumulacao": 0, "cargo_alterado": 0, "ultimo_cargo": 50,
-                "ultimo_cargo_ingresso": 10, "enquadramento_fundamento": 255, "mesma_escolaridade": 0, "media": 20}
+                "ultimo_cargo_ingresso": 10, "enquadramento_fundamento": 255, "mesma_escolaridade": 0, "media": 20,
+                "regra_analise": 40}
 
 
 def _conv(kind, v, n):

@@ -99,8 +99,10 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
     `suggested_modality`). Reproduz byte a byte o exemplo fictício 000001/2026 (`tests/test_deliberacao260_arquivos.py`).
     Pensão (AtoPensao/Benefic) ainda não.
     CONFERÊNCIA PASSO A PASSO (`concessao/del260_review.py`, tela `/deliberacao260/[id]`, lista `/deliberacao260`, módulo
-    `concessao.tce`): 10 passos (Informações iniciais, Tempo, Última remuneração, Salários, Proventos, Atos, Acumulação,
-    Magistério, Documentos, Pendências) com as CRÍTICAS do manual FATIMA Parte II (versão 2023): ERRO = obrigatório vazio
+    `concessao.tce`): 11 passos (Informações iniciais, Tempo, Última remuneração, Salários, Proventos, Atos, Acumulação,
+    Magistério, Documentos, ANÁLISE DA CONCESSÃO — `del260_review.analysis`: requisitos da regra × dados na data de validade, como o
+    passo 8 do FATIMA (regra: `del260_extra.regra_analise` > `Concession.rule` > a que combina com a fundamentação do ato; regra antiga
+    apurada no último dia de vigência — direito adquirido; não atendido = ALERTA) —, Pendências) com as CRÍTICAS do manual FATIMA Parte II (versão 2023): ERRO = obrigatório vazio
     ou regra violada; ALERTA = opcional/excepcional; cada uma com a página do manual ("II-n"). `review(c)` só lê;
     `save_step` (endpoint `deliberacao260/passo/`) grava — dados do ato só em concessão de PROCESSO_DIGITALIZADO;
     `Concession.del260_extra` (competência da última remuneração, sem acumulação, último cargo, média). Documentos do
@@ -373,6 +375,15 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   informados na tela (`salcontr/?matricula&processo`). Orientação da página: a que o Tesseract LÊ melhor (pontos por palavra), não só a
   detecção (que erra). Ficha real de 36 págs: 284 meses de 1998 a 2025. Próximas etapas: arquivos Tempo/Última remuneração/Proventos/Acumulação a partir das
   escolhas e levar as escolhas à concessão (`prefill`).
+  PLANILHA DE PROVENTOS (`leitura/planilha.py`, pedido do usuário com o PDF "Planilha de Proventos"): `FUNDAMENTACOES` = lista do FATIMA →
+  forma de cálculo (MEDIA80 antes da reforma, EC103_60 = 60% + 2%/ano > 20, INTEGRAL = última remuneração, EC103_ART4/ART20 = integral se
+  ingresso ≤ 2003, PROP_REM, DEF_*, COMPULSORIA pela data da reforma); média por `previdencia.calculo.Averages(monthly_rpps=grade)` (mesma
+  regra da concessão: fatores, piso, 80% com decimais desprezados); tempo = CTC + vínculo de origem DIVIDIDO na data de início do RPPS
+  (parâmetro `previdencia.inicio_rpps`, PREVIBAM 26/04/1991: antes = INSS Órgão de Origem); endpoints `planilha-proventos/` (`formato=pdf`) e
+  `.../aplicar/` (média, proventos e PARCELA ÚNICA quando é por média). SalContr.txt SEMPRE com 100% dos meses (conferido na importação real do FATIMA, dez/2026; a média dos 80% vai só no campo Média do passo 4); a importação exige matrícula/órgão/processo IGUAIS aos do passo 1 já cadastrado no FATIMA (senão "matrícula não localizada"). MEMORIAL DESCRITIVO (tests/test_memorial_del260.py): fator de proporcionalidade do FATIMA = proventos ÷ base × 100 com 3 casas (`busca.fatima_factor`, `del260.fatima_pct`; `Parcel.proportionality` = FRAÇÃO com 6 casas, integral = vazio); forma de admissão sugerida pela data de ingresso (`rpps.forma_admissao_sugerida`: marco = data do REGIME ESTATUTÁRIO do ente — parâmetro `del260.marco_concurso` (Configuração do RPPS › Datas) > `previdencia.inicio_rpps` > 05/10/1988; Barra Mansa = Lei 2.379, de 26/04/1991, celetistas transformados em cargos sem concurso; ingresso entre a CF/88 e o marco gera aviso para conferir o ato — `aviso_forma_admissao`); data de validade sugerida = publicação; item `proventos.refixacao`; DECISÕES DO USUÁRIO (dez/2026): proventos pela MÉDIA = uma "Parcela Única (MÉDIA)"; por INTEGRALIDADE = parcelas discriminadas (as da última remuneração que integram — `del260.discriminate_integral`, Provento.txt da busca idem; parcela única em integralidade = ERRO); rubrica da última remuneração sem fundamentação nos documentos = a que NÃO vai para a aposentadoria → ALERTA de análise jurídica (não erro); comprovante II.09 = PRIMEIRO contracheque após a aposentadoria. `del260.from_selections` leva a REMESSA (escolhas da busca) para a concessão — ato, validade, forma de admissão, salários 100%, média, última remuneração, fator, acumulação — só o vazio, chamado no início de `prefill_from_reading`;
+  TempServApos com o tempo do órgão de origem (02 INSS / 05 RPPS — códigos a conferir no FATIMA). Itens novos do passo 1 (tipo de processo,
+  pensão → nº do processo TCE da inatividade, cargo inicial, carreira, forma de admissão, previdência complementar, fundamentação da lista,
+  requerimento, meio/natureza do ato, legislação local, classificação da validade, decisão judicial); tipo `opcao` = só valores da lista (`_options`).
   CONFERÊNCIA POR TÓPICO (`components/leitura/pages.tsx`, `SPEC`): cada dado UMA linha, tirado do documento definido pela
   equipe (nome/cargo/matrícula/lotação/nº do processo/atos/proventos = Portaria; CPF/RG/nascimento = identidade/certidão;
   admissão/PIS = contracheque; última remuneração = contracheque da atividade mais recente; CTC = uma linha por certidão);
@@ -380,6 +391,7 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   dado da tabela não achado = linha "não localizado". "Validar tudo" (`confirmar-tudo/`) confirma todos os pendentes.
   "Limpar leituras" (`leituras/limpar/`, editar): em aberto → DESCARTADO e todas `archived=True` (fora da lista;
   `?arquivadas=1` = "Mostrar antigas"); nada é apagado.
+- EDIÇÃO "SIST Deliberação 260" (pedido do usuário: ferramenta separada para outros RPPS; guia `docs/EDICAO_DELIBERACAO260.md`): MESMO código, `SIST_EDICAO=DELIBERACAO260` no `backend/.env` (padrão COMPLETO) → `catalog.module_available` só libera `DEL260_MODULES` (remessa, leitura, alíquotas, configuração do RPPS, auditoria, administração); `auth/me` devolve `edicao` (menu "TCE 260", tela inicial = /deliberacao260). CONFIGURAÇÃO DO RPPS (`leitura/rpps.py`, tela `/deliberacao260/configuracao`, módulo `concessao.rpps_config`, endpoints `deliberacao260/rpps/` (+ `fatores/`, `novo/` só superusuário)): dados/SIGFIS, alíquotas (`components/arrecadacao/aliquotas-editor.tsx`), início do RPPS e reforma local (ou "sem reforma" = valor vazio), legislação local (sugestão no checklist), termos próprios das rubricas de BASE/DESCONTO da ficha (`del260.termos_*`, usados em `auto_salaries`), natureza do tempo (`del260.natureza_*_origem`), fatores e séries federais; parâmetro sem vigência própria = versão de hoje (mesmo dia atualiza). Aviso `RppsReadyBanner` na lista enquanto faltar parte obrigatória. Testes `tests/test_rpps_config_del260.py`.
 - `reports` (relatórios): catálogo em `apps/reports/registry.py` (`@report(codigo, modulo, titulo, descricao, filtros)`
   → colunas/linhas/totais); definições em `definitions.py` (previdenciários, benefícios, folha, financeiros, gerenciais,
   estatísticos, eSocial) e nos apps (ex.: `provadevida/reports.py`). Tela genérica `components/reports/reports-page.tsx`

@@ -17,6 +17,7 @@ import {
 
 import { CompleteForm, LastPay, SalaryImport, type Info } from "@/components/concessao/del260-card";
 import { JobView, NewJob } from "@/components/leitura/pages";
+import { RppsReadyBanner } from "@/components/del260/rpps-config";
 import { ReadingProgress, RemessaTce, SalaryOnlyUpload } from "@/components/leitura/remessa";
 import { useSession } from "@/components/providers/session-provider";
 import { FormField } from "@/components/shared/form-field";
@@ -44,6 +45,12 @@ type Review = {
   periodos: Periodo[]; averbacoes: number; salarios: number; editavel: boolean; dados: Dados; leitura: string;
   acumulacao_lida: { acumula?: boolean; pagina?: number | null; trecho?: string; outras_matriculas?: string[] };
   documentos: { codigo: string; titulo: string; situacao: "ok" | "faltando" | "opcional"; tipo: string; uso: string }[]; arquivos_processo: Arquivo[];
+  analise: Analise;
+};
+type Analise = {
+  regra: { codigo: string; nome: string; fundamento: string } | null; origem_regra: string; data_apuracao: string | null;
+  linhas: { chave: string; requisito: string; exigido: string; remessa: string; situacao: "Atendido" | "Não atendido" | "N/A" }[];
+  atendida: boolean | null; avisos: string[]; nota: string; regras: { codigo: string; nome: string; fundamento: string }[];
 };
 type Concession = { id: string; process_code: string; kind_display: string; person_name: string; person: string; stage_display: string };
 
@@ -124,7 +131,7 @@ export function Del260Wizard({ id }: { id: string }) {
 
   if (!r || !conc.data) return <Card><CardContent className="p-6"><Loader2 className="animate-spin" /></CardContent></Card>;
   const passo = r.passos[step - 1];
-  const okSteps = r.passos.slice(0, 9).filter((p) => p.status !== "erro").length;
+  const okSteps = r.passos.slice(0, 10).filter((p) => p.status !== "erro").length;
   const lock = !r.editavel; // concessão feita no SIST: dados do ato fixados na assinatura
 
   return (
@@ -138,7 +145,7 @@ export function Del260Wizard({ id }: { id: string }) {
             {canEdit && r.leitura && <Button variant="outline" size="sm" disabled={busy} onClick={prefill}
               title="Completa o que estiver vazio com os dados do processo lido (nada é sobrescrito)"><FileText /> Preencher com a leitura</Button>}
             {canEdit && <Button variant="outline" size="sm" disabled={!dirty || busy} onClick={() => save()}><Save /> Salvar rascunho</Button>}
-            <Button variant="outline" size="sm" onClick={() => { refresh(); setStep(10); }}><ShieldCheck /> Validar pendências</Button>
+            <Button variant="outline" size="sm" onClick={() => { refresh(); setStep(11); }}><ShieldCheck /> Validar pendências</Button>
             <Button size="sm" onClick={zip}><Download /> Gerar arquivos (ZIP)</Button>
           </div>} />
 
@@ -156,7 +163,7 @@ export function Del260Wizard({ id }: { id: string }) {
                     step !== p.numero && p.status === "alerta" && "border-warning text-warning",
                     step !== p.numero && p.status === "erro" && "border-critical text-critical")}>
                     {p.numero}
-                    {p.numero < 10 && p.status !== "ok" && <span className={cn("absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-card", p.status === "erro" ? "bg-critical" : "bg-warning")} />}
+                    {p.numero < 11 && p.status !== "ok" && <span className={cn("absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-card", p.status === "erro" ? "bg-critical" : "bg-warning")} />}
                   </span>
                   <span className={cn("max-w-[96px] text-[11px] leading-tight", step === p.numero ? "font-semibold text-primary" : "text-muted-foreground group-hover:text-foreground")}>{p.titulo}</span>
                 </button>
@@ -200,10 +207,10 @@ export function Del260Wizard({ id }: { id: string }) {
           </Card>
           <Card>
             <CardContent className="space-y-2 p-3 text-xs">
-              <div className="flex items-center justify-between font-semibold"><span>Situação</span><span>{Math.round((100 * okSteps) / 9)}%</span></div>
-              <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-success" style={{ width: `${(100 * okSteps) / 9}%` }} /></div>
+              <div className="flex items-center justify-between font-semibold"><span>Situação</span><span>{Math.round((100 * okSteps) / 10)}%</span></div>
+              <div className="h-2 overflow-hidden rounded-full bg-muted"><div className="h-full bg-success" style={{ width: `${(100 * okSteps) / 10}%` }} /></div>
               <ul className="space-y-1">
-                {r.passos.slice(0, 9).map((p) => (
+                {r.passos.slice(0, 10).map((p) => (
                   <li key={p.numero}><button type="button" className="flex w-full items-center gap-1.5 text-left hover:underline" onClick={() => setStep(p.numero)}>
                     <StatusIcon s={p.status} /> {p.titulo}
                     {p.criticas.length > 0 && <span className="ml-auto text-2xs text-muted-foreground">{p.criticas.length}</span>}
@@ -358,6 +365,31 @@ export function Del260Wizard({ id }: { id: string }) {
             )}
 
             {step === 10 && (
+              <Section title="Análise da concessão (requisitos da regra × dados da remessa)">
+                <div className="flex flex-wrap items-end gap-2">
+                  <FormField label="Regra (fundamentação) analisada">
+                    <Select className="h-8 min-w-[320px]" value={r.analise.regra?.codigo ?? ""} disabled={!canEdit || busy}
+                      onChange={(e) => save({ regra_analise: e.target.value })}>
+                      <option value="">— escolha a regra —</option>
+                      {r.analise.regras.map((g) => <option key={g.codigo} value={g.codigo}>{g.nome} — {g.fundamento}</option>)}
+                    </Select>
+                  </FormField>
+                  {r.analise.origem_regra && <span className="pb-2 text-muted-foreground">Regra {r.analise.origem_regra}.</span>}
+                  {r.analise.data_apuracao && <span className="pb-2 text-muted-foreground">Apurado em <b>{br(r.analise.data_apuracao)}</b>.</span>}
+                </div>
+                {r.analise.avisos.map((a, i) => <p key={i} className="rounded border border-warning/40 bg-warning-soft/40 p-2">{a}</p>)}
+                {r.analise.linhas.length > 0 && (
+                  <Table><TableHeader><TableRow><TableHead>Requisito</TableHead><TableHead>Requisito legal</TableHead><TableHead>Dado da remessa</TableHead><TableHead className="w-32">Situação</TableHead></TableRow></TableHeader>
+                    <TableBody>{r.analise.linhas.map((l) => (
+                      <TableRow key={l.chave}><TableCell>{l.requisito}</TableCell><TableCell>{l.exigido}</TableCell><TableCell>{l.remessa}</TableCell>
+                        <TableCell>{l.situacao === "Atendido" ? <Badge variant="success">Atendido</Badge> : l.situacao === "Não atendido" ? <Badge variant="critical">Não atendido</Badge> : <Badge variant="neutral">N/A</Badge>}</TableCell></TableRow>))}</TableBody></Table>
+                )}
+                {r.analise.atendida === true && <p className="flex items-center gap-1.5 text-success"><CheckCircle2 className="h-4 w-4" /> Todos os requisitos da regra atendidos na data de apuração.</p>}
+                <p className="text-muted-foreground">{r.analise.nota} Os tempos vêm do cadastro (vínculo, CTCs, averbações e afastamentos da Pasta do Servidor) — o mesmo motor de regras da concessão.</p>
+              </Section>
+            )}
+
+            {step === 11 && (
               <>
                 {r.erros === 0 ? (
                   <div className="flex items-center gap-2 rounded-md border border-success-border bg-success-soft p-3 text-sm"><CheckCircle2 className="h-5 w-5 text-success" />
@@ -366,7 +398,7 @@ export function Del260Wizard({ id }: { id: string }) {
                   <div className="flex items-center gap-2 rounded-md border border-critical/40 bg-critical-soft/40 p-3 text-sm"><XCircle className="h-5 w-5 text-critical" />
                     <div><b>{r.erros} erro(s)</b> impedem a remessa ao TCE-RJ{r.alertas ? ` e ${r.alertas} alerta(s)` : ""}. Clique no passo para corrigir.</div></div>
                 )}
-                {r.passos.slice(0, 9).filter((p) => p.criticas.length).map((p) => (
+                {r.passos.slice(0, 10).filter((p) => p.criticas.length).map((p) => (
                   <div key={p.numero} className="space-y-1">
                     <button type="button" className="font-semibold text-primary underline" onClick={() => setStep(p.numero)}>Passo {p.numero} — {p.titulo}</button>
                     <Criticas list={p.criticas.map((k) => ({ ...k, passo: p.numero }))} onStep={setStep} />
@@ -379,7 +411,7 @@ export function Del260Wizard({ id }: { id: string }) {
               <Button variant="ghost" size="sm" disabled={step === 1 && !r.leitura} onClick={() => setStep(step - 1)}><ArrowLeft /> Voltar</Button>
               <div className="flex gap-2">
                 {canEdit && dirty && <Button size="sm" variant="outline" disabled={busy} onClick={() => save()}>{busy ? <Loader2 className="animate-spin" /> : <Save />} Salvar</Button>}
-                {step < 10 && <Button size="sm" onClick={async () => { if (dirty && canEdit) await save(); setStep(step + 1); }}>Avançar para o passo {step + 1} <ArrowRight /></Button>}
+                {step < 11 && <Button size="sm" onClick={async () => { if (dirty && canEdit) await save(); setStep(step + 1); }}>Avançar para o passo {step + 1} <ArrowRight /></Button>}
               </div>
             </div>
           </CardContent>
@@ -694,6 +726,7 @@ export function Del260List() {
     <>
       <PageHeader title="Deliberação 260 (TCE-RJ)" description="Aposentadorias para o TCE-RJ: envie o PDF do processo (Passo 0 — leitura), confira passo a passo com as críticas do manual FATIMA e gere os arquivos do SIGFIS."
         breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)" }, { label: "Processos" }]} />
+      {can("concessao.rpps_config") && <RppsReadyBanner />}
       <div className="grid gap-4 xl:grid-cols-12">
         <div className="xl:col-span-3">
           {can("concessao.leitura", "incluir") && <div className="mb-3"><SalaryOnlyUpload /></div>}

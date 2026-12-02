@@ -43,13 +43,26 @@ CHECKLIST = [
     ("servidor.sexo", "Sexo", 1, "texto", "sexo", ["RG_CPF", "CERTIDAO_NASCIMENTO"], True),
     ("vinculo.matricula", "Matrícula", 1, "numero", "matricula", ["CONTRACHEQUE", "ATO", "FICHA_FINANCEIRA"], True),
     ("vinculo.cargo", "Cargo", 1, "texto", "cargo", ["ATO", "CONTRACHEQUE", "FICHA_FINANCEIRA"], True),
-    ("vinculo.admissao", "Data de ingresso no cargo (posse/admissão)", 1, "data", "posse", ["FICHA_FINANCEIRA", "CONTRACHEQUE", "HISTORICO_FUNCIONAL"], True),
+    ("processo.tipo", "Tipo de processo", 1, "opcao", "", [], True),
+    ("pensao.processo_tce", "Pensão: nº do processo TCE-RJ da inatividade (ou “faleceu em atividade”)", 1, "texto", "inatividade", ["DECISAO_TCE", "ATO"], False),
+    ("vinculo.cargo_inicial", "Cargo inicial (termo de posse)", 1, "texto", "cargo", ["TERMO_POSSE", "CTC", "ATO"], True),
+    ("vinculo.carreira", "Carreira", 1, "texto", "carreira", ["TERMO_POSSE", "CTC", "FICHA_FINANCEIRA"], False),
+    ("vinculo.admissao", "Data de ingresso no cargo (posse) — define INSS ou RPPS de origem", 1, "data", "posse", ["TERMO_POSSE", "FICHA_FINANCEIRA", "CTC", "CONTRACHEQUE", "HISTORICO_FUNCIONAL"], True),
+    ("vinculo.forma_admissao", "Forma de admissão", 1, "opcao", "concurso", [], True),
+    ("vinculo.previdencia_complementar", "Filiado à previdência complementar", 1, "sim_nao", "complementar", [], False),
     ("processo.numero", "Nº do processo na origem", 1, "numero", "processo", ["CAPA_PROCESSO", "ATO", "REQUERIMENTO"], True),
     ("ato.numero", "Nº do ato (portaria)", 1, "numero", "portaria", ["ATO"], True),
     ("ato.data", "Data do ato", 1, "data", "portaria", ["ATO"], True),
     ("ato.publicacao", "Data da publicação", 1, "data", "publicado", ["PUBLICACAO", "ATO"], True),
     ("ato.fundamentacao", "Fundamentação legal", 1, "texto", "artigo", ["ATO", "MEMORIA_CALCULO"], True),
-    ("ato.vigencia", "Início dos efeitos (vigência)", 1, "data", "efeitos", ["ATO"], False),
+    ("ato.vigencia", "Data de validade (início dos efeitos)", 1, "data", "efeitos", ["ATO"], True),
+    ("ato.fundamentacao_fatima", "Fundamentação constitucional (lista do FATIMA)", 1, "opcao", "", [], True),
+    ("requerimento.data", "Data do requerimento", 1, "data", "requerimento", ["REQUERIMENTO", "CAPA_PROCESSO"], False),
+    ("ato.meio_publicacao", "Meio de publicação", 1, "texto", "publicado", ["PUBLICACAO", "ATO"], False),
+    ("ato.natureza", "Natureza do ato", 1, "opcao", "", [], False),
+    ("ato.legislacao_local", "Legislação local que fundamenta a concessão", 1, "texto", "lei", ["ATO", "MEMORIA_CALCULO"], False),
+    ("ato.classificacao_validade", "Classificação da data de validade", 1, "opcao", "", [], False),
+    ("ato.decisao_judicial", "Decorre de decisão judicial", 1, "sim_nao", "judicial", [], False),
     ("tempo.certidoes", "Períodos de CTC e averbação", 2, "linhas", "periodo", ["CTC", "AVERBACAO"], False),
     ("ultima.competencia", "Mês da última remuneração na atividade", 3, "competencia", "referencia", ["CONTRACHEQUE"], True),
     ("ultima.rubricas", "Rubricas da última remuneração", 3, "linhas", "vencimento", ["CONTRACHEQUE"], True),
@@ -57,14 +70,32 @@ CHECKLIST = [
     ("calculo.media", "Média dos salários de contribuição", 4, "dinheiro", "media", ["MEMORIA_CALCULO"], False),
     ("proventos.valor", "Valor dos proventos", 5, "dinheiro", "proventos", ["ATO", "MEMORIA_CALCULO", "CONTRACHEQUE"], True),
     ("proventos.rubricas", "Parcelas dos proventos", 5, "linhas", "proventos", ["MEMORIA_CALCULO", "CONTRACHEQUE"], True),
+    ("proventos.refixacao", "Houve refixação dos proventos depois da data de validade", 5, "sim_nao", "refixa", ["ATO", "PORTARIA_OUTRA"], False),
     ("acumulacao", "Acumulação de cargos", 6, "sim_nao", "acumula", ["DECLARACAO_ACUMULACAO"], True),
 ]
+def _options() -> dict:
+    from apps.concessao.models import ActNature, ValidityClass
+
+    from .planilha import FUNDAMENTACOES
+
+    return {
+        "processo.tipo": ["Aposentadoria", "Pensão de servidor civil", "Revisão"],
+        "vinculo.forma_admissao": ["Concurso público", "Contrato temporário", "Contrato por prazo indeterminado",
+                                   "Nomeação direta sem Concurso Público"],
+        "ato.fundamentacao_fatima": [f for f, _ in FUNDAMENTACOES],
+        "ato.natureza": [c.label for c in ActNature],
+        "ato.classificacao_validade": [c.label for c in ValidityClass],
+    }
+
+
 STEPS = {1: "Informações iniciais", 2: "Tempo de contribuição", 3: "Última remuneração", 4: "Salário de contribuição",
          5: "Proventos", 6: "Acumulação", 7: "Documentos"}
 # documentos que o FATIMA pede anexados (passo 7) e os tipos de documento da leitura que os atendem
 DOCS = [("Ato de aposentadoria (portaria)", ["ATO"]), ("Publicação do ato", ["PUBLICACAO"]),
         ("Documento de identificação", ["RG_CPF", "CERTIDAO_NASCIMENTO", "CERTIDAO_CASAMENTO"]),
-        ("Memória de cálculo dos proventos", ["MEMORIA_CALCULO"]), ("Contracheque", ["CONTRACHEQUE"]),
+        ("Memória de cálculo dos proventos", ["MEMORIA_CALCULO"]),
+        ("Contracheque do mês anterior à inativação", ["CONTRACHEQUE"]),
+        ("Primeiro contracheque após a aposentadoria", ["CONTRACHEQUE"]),
         ("Ficha financeira", ["FICHA_FINANCEIRA", "HISTORICO_CONTRIBUICOES"]),
         ("Certidão de tempo de contribuição / averbação", ["CTC", "AVERBACAO"]),
         ("Declaração de acumulação de cargos", ["DECLARACAO_ACUMULACAO"])]
@@ -380,6 +411,8 @@ def _typed(kind: str, value: str) -> str:
         if not is_valid_cpf(digits):
             raise BusinessRuleError("CPF inválido.")
         return digits
+    if kind == "opcao":
+        return v[:300]
     if kind == "sim_nao":
         up = plain(v).upper()
         if up not in ("SIM", "NAO"):
@@ -409,7 +442,9 @@ def type_value(job: ReadingJob, key: str, value: str, *, file_id: str = "", page
         data[key] = list(data.get(key) or []) + [{**src, "trecho": text[:240], "valores": [m.group(0) for m in MONEY.finditer(text)]}]
     else:
         v = _typed(item[3], value)
-        data[key] = {**src, "valor": v, "texto": str(value).strip()[:240]}
+        if item[3] == "opcao" and v not in _options().get(key, []):
+            raise BusinessRuleError("Escolha uma das opções da lista.")
+        data[key] = {**src, "valor": v, "texto": str(value).strip()[:300]}
     job.selections = data
     job.save(update_fields=["selections", "updated_at"])
     log_event("UPDATE", module=MODULE, obj=job, object_repr=f"{job} — {item[1]} digitado")
@@ -835,20 +870,38 @@ def salary_grid(job: ReadingJob) -> dict:
 # ------------------------------------------------------------------ checklist e arquivo
 def checklist(job: ReadingJob) -> dict:
     sel = job.selections or {}
+    options = _options()
+    from .rpps import legislacao_local
+
+    from .rpps import aviso_forma_admissao, forma_admissao_sugerida
+
+    suggestions = {"ato.legislacao_local": legislacao_local(job.institution) or None,
+                   # memorial: forma de ingresso pela data (antes do marco = nomeação direta; depois = concurso)
+                   "vinculo.forma_admissao": forma_admissao_sugerida(job.institution, _val_of(sel, "vinculo.admissao")) or None,
+                   # memorial: a data de validade é a data da publicação do ato ("Data da publicação")
+                   "ato.vigencia": _val_of(sel, "ato.publicacao") or None,
+                   "ato.classificacao_validade": "Data da publicação" if _val_of(sel, "ato.publicacao") else None}
+    pensao = "pens" in plain(str((sel.get("processo.tipo") or {}).get("valor", "")))
     steps = []
     for n, title in STEPS.items():
         items = []
         for key, label, step, kind, query, prefer, required in CHECKLIST:
             if step != n:
                 continue
+            if key == "pensao.processo_tce" and not pensao:
+                continue
+            required = required or (key == "pensao.processo_tce")
             v = sel.get(key)
             done = bool(v) if kind != "salarios" else bool(sel.get("salarios"))
             items.append({"chave": key, "rotulo": label, "tipo": kind, "busca": query, "obrigatorio": required,
-                          "preenchido": done, "dado": v if kind != "salarios" else None})
+                          "preenchido": done, "dado": v if kind != "salarios" else None, "opcoes": options.get(key),
+                          "sugestao": suggestions.get(key) if not done else None,
+                          "aviso": (aviso_forma_admissao(job.institution, _val_of(sel, "vinculo.admissao"))
+                                    if key == "vinculo.forma_admissao" else "") or None})
         if n == 7:
             found = {d.get("tipo") for rf in _files(job) for d in (rf.result or {}).get("documentos", [])}
-            for label, kinds in DOCS:
-                items.append({"chave": f"doc.{kinds[0]}", "rotulo": label, "tipo": "documento", "busca": "", "obrigatorio": False,
+            for n_doc, (label, kinds) in enumerate(DOCS):
+                items.append({"chave": f"doc.{kinds[0]}" + (f".{n_doc}" if [k for _, k in DOCS].count(kinds) > 1 else ""), "rotulo": label, "tipo": "documento", "busca": "", "obrigatorio": False,
                               "preenchido": bool(found & set(kinds)), "dado": None})
         need = [i for i in items if i["obrigatorio"]]
         steps.append({"numero": n, "titulo": title, "itens": items, "feitos": sum(1 for i in items if i["preenchido"]),
@@ -863,7 +916,7 @@ def checklist(job: ReadingJob) -> dict:
 
 
 def salcontr(job: ReadingJob, organ_code: str = "", tipo_ato: int = 1, user=None, matricula: str = "",
-             processo: str = "") -> tuple[str, str]:
+             processo: str = "", only: set | None = None) -> tuple[str, str]:
     """SalContr.txt (leiaute da Deliberação 260) a partir da grade. Unidade gestora = código SIGFIS da instituição."""
     from apps.core.validators import only_digits
 
@@ -887,6 +940,8 @@ def salcontr(job: ReadingJob, organ_code: str = "", tipo_ato: int = 1, user=None
         y, m = comp.split("-")
         if (int(y), int(m)) < (1994, 7):
             continue  # o FATIMA pede a partir de 07/1994
+        if only is not None and f"{m}/{y}" not in only:
+            continue  # regra anterior à reforma: só os 80% maiores (os usados na média)
         cents = int((cell_value(cell)[0] * 100).to_integral_value())
         line = (ug[:4].rjust(4) + org[:4].rjust(4) + str(matricula)[:10].ljust(10) + str(tipo_ato)[:1]
                 + str(processo)[:20].ljust(20) + f"{int(m):02d}{y}" + "1" + str(cents).rjust(16, "0"))
@@ -926,6 +981,23 @@ def auto_salaries(job: ReadingJob, replace: bool = False, user=None) -> dict:
         data["salarios"] = {}
         job.selections = data
         job.save(update_fields=["selections", "updated_at"])
+    from .rpps import terms
+
+    extra_base, extra_desc = terms(job.institution, "base"), terms(job.institution, "desconto")
+
+    def is_base(low):
+        return bool(BASE_LINE.search(low)) or any(t in low for t in extra_base)
+
+    def is_desc(low):
+        return bool(SALARY_LINE.search(low)) or any(t in low for t in extra_desc)
+
+    def term_of(low, mode):
+        for t in (extra_base if mode == "BASE" else extra_desc):
+            if t in low:
+                return t
+        m = SALARY_LINE.search(low) if mode == "DESCONTO" else BASE_LINE.search(low)
+        return m.group(0) if m else ("base" if mode == "BASE" else "previdencia")
+
     report, rows_base, rows_desc = [], [], []
     for rf, page, (dtype, _) in _pages(job):
         base, desc = [], []
@@ -933,26 +1005,25 @@ def auto_salaries(job: ReadingJob, replace: bool = False, user=None) -> dict:
             low = plain(ln["texto"])
             if SKIP_LINE.search(low) or not MONEY.search(ln["texto"]):
                 continue
-            if BASE_LINE.search(low):
+            if is_base(low):
                 base.append(i)
-            elif SALARY_LINE.search(low):
+            elif is_desc(low):
                 desc.append(i)
         chosen, mode = (base, "BASE") if base else (desc, "DESCONTO")
         if len(chosen) > 1 and (_month_columns(page, len(page["linhas"])) or _money_columns(page)):
             def months_of(i):
                 low = plain(page["linhas"][i]["texto"])
-                strong = bool(re.search(r"desc\w*\.?\s+(de\s+)?previd|contrib\w*\.?\s+(prev|rpps|previd)|\bbase\b", low))
+                strong = bool(re.search(r"desc\w*\.?\s+(de\s+)?previd|contrib\w*\.?\s+(prev|rpps|previd)|\bbase\b", low)) \
+                    or any(t in low for t in extra_base + extra_desc)
                 return (strong, len(MONEY.findall(page["linhas"][i]["texto"])))
             chosen = [max(chosen, key=months_of)]
         if not chosen:
             if dtype in ("FICHA_FINANCEIRA", "HISTORICO_CONTRIBUICOES") or rf.file_name.lower().find("ficha") >= 0:
                 report.append({"arquivo": rf.file_name, "pagina": page["n"], "situacao": "sem linha de previdência"})
             continue
-        term = "base" if mode == "BASE" else ""
         for i in chosen:
             low = plain(page["linhas"][i]["texto"])
-            m = SALARY_LINE.search(low) if mode == "DESCONTO" else BASE_LINE.search(low)
-            q = term or (m.group(0) if m else "previdencia")
+            q = "base" if mode == "BASE" and BASE_LINE.search(low) else term_of(low, mode)
             (rows_base if mode == "BASE" else rows_desc).append({"arquivo": str(rf.pk), "pagina": page["n"], "linha": i, "busca": q})
         report.append({"arquivo": rf.file_name, "pagina": page["n"], "situacao": f"{len(chosen)} linha(s) de {'base' if mode == 'BASE' else 'desconto'}"})
     added, warnings = 0, []
@@ -1008,6 +1079,23 @@ def _period(line: str) -> tuple[date, date, int, str] | None:
     return start, end, days, nature
 
 
+def _val_of(sel, key):
+    v = sel.get(key)
+    return v.get("valor") if isinstance(v, dict) else None
+
+
+def fatima_factor(plan: dict | None) -> Decimal | None:
+    """Fator de proporcionalidade do FATIMA = valor dos proventos ÷ valor-base do cálculo × 100 (ex.: 1.925,55 ÷
+    4.174,38 × 100 = 46,128 — o arquivo tem 3 casas).  Vazio quando os proventos são integrais (100%)."""
+    if not plan or not plan.get("valor"):
+        return None
+    base = plan.get("media_usada") or plan.get("remuneracao")
+    if not base or Decimal(base) <= 0:
+        return None
+    f = (Decimal(plan["valor"]) / Decimal(base) * 100).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+    return f if f < 100 else None
+
+
 def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: str = "") -> dict:
     """Arquivos do "Importar Arquivos" do FATIMA (leiaute da Deliberação 260, versão 2014) com o que foi escolhido na
     busca: SalContr (grade), UltRemun e Provento (linhas escolhidas), TempServAntes (CTC/averbação), mais um resumo do
@@ -1025,13 +1113,37 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
         raise BusinessRuleError("Falta para gerar os arquivos: " + ", ".join(missing) + ".")
     key = N(ug, 4) + N(org, 4) + AN(matricula, 10) + "1" + AN(processo, 20)
     files, warnings = {}, []
+    plan = None
+    if sel.get("salarios") and _val_of(sel, "ato.fundamentacao_fatima"):
+        from .planilha import calculate
+
+        try:
+            plan = calculate(job)
+        except BusinessRuleError as e:
+            warnings.append(f"Planilha de proventos: {e}")
     if sel.get("salarios"):
+        # TODOS os meses (100%), mesmo em regra de média dos 80% maiores: o FATIMA recebe a lista inteira e a média vai
+        # no campo próprio do passo 4 (conferido numa importação real no TCE-RJ, dez/2026)
         files["SalContr.txt"] = [ln for ln in salcontr(job, org, matricula=matricula, processo=processo)[0].split("\r\n") if ln]
+        if plan and plan.get("media_usada"):
+            warnings.append(f"Passo 4: no campo Média digite a MÉDIA (R$ {plan['media_usada']}), não o total dos salários.")
     else:
         warnings.append("Sem salários de contribuição: SalContr.txt não gerado.")
+    fund = str(_val_of(sel, "ato.fundamentacao") or _val_of(sel, "ato.fundamentacao_fatima") or "")
+    factor = fatima_factor(plan)
+    # Portaria "fechada": pela MÉDIA = "Parcela Única (MÉDIA)"; por INTEGRALIDADE = as parcelas da última remuneração
+    integral = bool(plan and plan.get("valor") and not plan.get("media_usada") and plan.get("remuneracao"))
+    prov_rows = sel.get("proventos.rubricas") or []
+    single = len(prov_rows) <= 1 and all(re.search(r"PARCELA UNICA|PROVENTO", plain(r.get("trecho", "")).upper()) for r in prov_rows)
+    if integral and single and sel.get("ultima.rubricas"):
+        prov_rows = sel["ultima.rubricas"]
+        warnings.append("Provento.txt: proventos por INTEGRALIDADE — parcelas discriminadas com as rubricas da última "
+                        "remuneração; retire as que não integram a aposentadoria.")
+    elif plan and plan.get("media_usada") and len(prov_rows) > 1:
+        warnings.append("Provento.txt: proventos pela MÉDIA — o FATIMA pede uma única parcela \"Parcela Única (MÉDIA)\".")
     for item, name, size in (("ultima.rubricas", "UltRemun.txt", 191), ("proventos.rubricas", "Provento.txt", 196)):
         out = []
-        for r in sel.get(item) or []:
+        for r in (prov_rows if item == "proventos.rubricas" else sel.get(item) or []):
             parsed = _rubric(r.get("trecho", ""))
             if not parsed:
                 warnings.append(f"{name}: linha sem valor (ou de total) ignorada — {r.get('trecho', '')[:60]}")
@@ -1040,11 +1152,17 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
             if name == "UltRemun.txt":
                 line = key + AN(desc, 20) + AN("", 100) + AN(_correlation(desc), 10) + DEC3(0, 6) + V(value)
             else:
-                line = key + AN(desc, 20) + AN("", 100) + AN(_correlation(desc), 10) + DEC3(1, 5) + DEC3(0, 6) + V(value)
+                line = key + AN(desc, 20) + AN(fund, 100) + AN(_correlation(desc), 10) + DEC3(factor, 5) + DEC3(None, 6) + V(value)
             assert len(line) == size
             out.append(line)
         if out:
             files[name] = out
+            if name == "Provento.txt" and factor is not None:
+                warnings.append(f"Provento.txt: fator de proporcionalidade {factor} (proventos ÷ base de cálculo × 100).")
+            if name == "UltRemun.txt":
+                warnings.append("UltRemun.txt: a fundamentação legal de cada parcela vai em branco — informe no FATIMA. "
+                                "Parcela sem fundamentação nos documentos costuma ser a que NÃO vai para a aposentadoria: "
+                                "leve à análise jurídica antes de preencher.")
         else:
             warnings.append(f"Sem linhas escolhidas para {name}.")
     periods = []
@@ -1059,11 +1177,30 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
         periods.append(line)
     if periods:
         files["TempServAntes.txt"] = periods
+    if plan:  # vínculo no órgão de origem, dividido na data de início do RPPS do ente
+        after = []
+        for per in plan["periodos"]:
+            if not per["origem"].startswith("vínculo"):
+                continue
+            from .rpps import natureza
+
+            nat = natureza(job.institution, "inss") if per["natureza"] == "INSS_ORIGEM" else natureza(job.institution, "rpps")
+            a = date(*reversed([int(x) for x in per["inicio"].split("/")]))
+            b = date(*reversed([int(x) for x in per["fim"].split("/")]))
+            line = key + D(a) + D(b) + AN(nat, 2) + N(per["dias"], 6) + "0"
+            assert len(line) == 64
+            after.append(line)
+        if after:
+            files["TempServApos.txt"] = after
+            warnings.append("TempServApos.txt: tempo no órgão de origem — antes do início do RPPS do ente como INSS, depois como RPPS "
+                            "(códigos em Configuração do RPPS › Natureza do tempo).")
         warnings.append("TempServAntes.txt: confira a natureza de cada período (01 INSS privado, 02 INSS público, "
                         "03 RPPS de outro órgão, 04 Forças Armadas).")
     if (sel.get("acumulacao") or {}).get("valor") == "SIM":
         warnings.append("Acumulação: o servidor acumula cargo — informe órgão, matrícula, município e cargo do outro vínculo na tela do FATIMA.")
-    resumo = ["DADOS DO PASSO 1 (INFORMAÇÕES INICIAIS) — digitar na tela do FATIMA", ""]
+    resumo = ["DADOS DO PASSO 1 (INFORMAÇÕES INICIAIS) — digitar na tela do FATIMA", "",
+              "ATENÇÃO: a matrícula e o órgão do passo 1 têm de ser IGUAIS aos dos arquivos, senão o FATIMA recusa a",
+              f"importação (matrícula não localizada): matrícula {matricula} · órgão SIGFIS {org} · processo {processo}.", ""]
     for keyname, label, *_ in CHECKLIST:
         v = sel.get(keyname)
         if isinstance(v, dict) and v.get("valor"):
@@ -1074,6 +1211,10 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
                 val = f"{val[5:]}/{val[:4]}"
             src = "digitado" if v.get("digitado") else f"{v.get('arquivo_nome', '')} pág. {v.get('pagina', '')}"
             resumo.append(f"{label}: {val}   ({src})")
+    if plan and plan.get("media_usada"):
+        resumo.append(f"Média dos salários de contribuição (passo 4): {plan['media_usada']}")
+    if factor is not None:
+        resumo.append(f"Fator de proporcionalidade (passo 5): {factor}")
     texts = {n: "\r\n".join(lines) + "\r\n" for n, lines in files.items()}
     return {"arquivos": texts, "avisos": warnings, "resumo": "\r\n".join(resumo) + "\r\n",
             "contagem": {n: len(lines) for n, lines in files.items()}, "matricula": matricula, "processo": processo}
@@ -1093,7 +1234,7 @@ def tce_zip(job: ReadingJob, organ_code: str, matricula: str = "", processo: str
         z.writestr("Passo1_Informacoes_iniciais.txt", data["resumo"].encode("latin-1", "replace"))
         readme = ["ARQUIVOS PARA O FATIMA (TCE-RJ) — Mais > Importar Arquivos", "",
                   "Importe cada arquivo no tipo correspondente: SalContr = Salário Contribuição; UltRemun = Última Remuneração;",
-                  "Provento = Proventos; TempServAntes = Tempo Serviço Contribuição.",
+                  "Provento = Proventos; TempServAntes e TempServApos = Tempo Serviço Contribuição.",
                   "As informações iniciais (passo 1) não têm arquivo: digite-as no FATIMA com o Passo1_Informacoes_iniciais.txt.",
                   "", "Gerar não é enviar: confira cada arquivo antes de importar.", "", "AVISOS:"] + [f"- {w}" for w in data["avisos"]]
         z.writestr("LEIA-ME.txt", "\r\n".join(readme).encode("latin-1", "replace"))

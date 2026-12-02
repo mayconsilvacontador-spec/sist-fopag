@@ -20,7 +20,7 @@ export function Crest({ url, className }: { url?: string | null; className?: str
 }
 
 /** "SIST FOPAG" com a sigla da instituição embaixo (padrão SIST-SIFAB). */
-export function Logo({ collapsed, crestUrl, dark, subtitle }: { collapsed?: boolean; crestUrl?: string | null; dark?: boolean; subtitle?: string }) {
+export function Logo({ collapsed, crestUrl, dark, subtitle, product = "FOPAG" }: { collapsed?: boolean; crestUrl?: string | null; dark?: boolean; subtitle?: string; product?: string }) {
   return (
     <div className="flex items-center gap-2.5 overflow-hidden">
       <Crest url={crestUrl} />
@@ -28,7 +28,7 @@ export function Logo({ collapsed, crestUrl, dark, subtitle }: { collapsed?: bool
         <div className="min-w-0 leading-tight">
           <div className="flex items-baseline gap-1.5">
             <span className={cn("text-[11px] font-medium uppercase tracking-[0.2em]", dark ? "text-white/70" : "text-muted-foreground")}>Sist</span>
-            <span className={cn("text-[17px] font-bold tracking-wide", dark ? "text-white" : "text-primary")}>FOPAG</span>
+            <span className={cn("text-[17px] font-bold tracking-wide", dark ? "text-white" : "text-primary")}>{product}</span>
           </div>
           <div className={cn("truncate text-[10.5px] uppercase tracking-wide", dark ? "text-white/70" : "text-muted-foreground")}>
             {subtitle || "Sistema Integrado de Gestão de RPPS"}

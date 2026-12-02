@@ -27,7 +27,7 @@ from apps.institutions.models import Institution
 from apps.people.receita import is_configured as receita_configured
 
 from . import services
-from .catalog import ACTIONS, GROUPS
+from .catalog import ACTIONS, GROUPS, edition
 from .models import Membership, Module, Role, User
 from .permissions import attach_request_context
 from .serializers import (
@@ -188,6 +188,7 @@ class MeView(APIView):
             "groups": [{"code": c, "name": n} for c, n in GROUPS],
             "actions": [{"code": c, "name": n} for c, n in ACTIONS],
             "integracoes": {"receita": receita_configured()},
+            "edicao": edition(),
         })
 
 

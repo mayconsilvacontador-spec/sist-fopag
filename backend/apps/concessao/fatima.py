@@ -5,6 +5,7 @@ O FATIMA só importa por arquivo os Salários de Contribuição (SalContr.txt); 
 """
 from apps.core.validators import format_cpf
 
+from .del260 import fatima_pct
 from .models import BenefitKind, Modality
 
 # Documentos do Passo 7 (Anexo II da Deliberação 260) e quando são exigidos
@@ -77,7 +78,7 @@ def ficha(c) -> dict:
         },
         "5_proventos": {
             "parcelas": [{"Parcela": x.name, "Percentual": str(x.percent or ""),
-                          "Fator de proporcionalidade": str(x.proportionality or ""), "Valor": str(x.amount),
+                          "Fator de proporcionalidade": str(fatima_pct(x.proportionality) or ""), "Valor": str(x.amount),
                           "Fundamentação": x.legal_basis, "Verba de correlação": x.correlation}
                          for x in c.parcels.filter(kind="PROVENTO")],
             "total": str(c.total or ""), "forma_de_calculo": c.calculation.get("forma", ""),
