@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { toast } from "sonner";
-import { CheckCircle2, Circle, Download, FileSearch, Loader2, Maximize2, Plus, RefreshCw, Search, Upload, Wand2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Circle, Crop, Download, FileText, HelpCircle, FileSearch, Loader2, Maximize2, Plus, RefreshCw, Search, Upload, Wand2, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import { FormField } from "@/components/shared/form-field";
 import { Button } from "@/components/ui/button";
@@ -20,16 +20,19 @@ import { api, download, fetcher } from "@/lib/api";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-type Origem = { arquivo: string; arquivo_nome: string; pagina: number; linha: number; caixa: number[] | null; trecho: string; por?: string; digitado?: boolean };
-type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean; opcoes?: string[] | null; sugestao?: string | null; aviso?: string | null;
+type Origem = { arquivo: string; arquivo_nome: string; pagina: number; linha: number; caixa: number[] | null; trecho: string; por?: string; digitado?: boolean; selecionado?: boolean };
+type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean; opcoes?: string[] | null; sugestao?: string | null; aviso?: string | null; ajuda?: Ajuda | null;
   dado: null | (Origem & { valor?: string; texto?: string }) | (Origem & { valores: string[] })[] };
+type Ajuda = { o_que: string; por_que: string; onde: string; documentos: string[] };
 type Passo = { numero: number; titulo: string; itens: Item[]; feitos: number; total: number; completo: boolean };
 type Celula = { competencia: string; valor: string | null; fontes: (Origem & { valor: string; lido: string; modo: string })[]; repetido: boolean; soma?: boolean; fora_do_padrao?: boolean } | null;
 type Grade = { anos: { ano: number; meses: Celula[] }[]; meses: number; total: string; media_simples: string; alertas: { tipo: string; texto: string }[] };
 type Nivel = "BOA" | "MEDIA" | "RUIM";
 type Qualidade = { nivel: Nivel | null; nivel_display?: string; risco?: string; paginas?: number; boas?: number; medias?: number; ruins?: number;
   arquivos: { arquivo: string; nome: string; nivel: Nivel; nivel_display: string; confianca: number; paginas: number; boas: number; medias: number; ruins: number; paginas_ruins: number[] }[] };
-type Checklist = { passos: Passo[]; obrigatorios: number; preenchidos: number; indice: { arquivos: number; paginas: number; sem_indice: string[]; sem_indice_ids: string[] }; salarios: Grade; qualidade: Qualidade; concluida: { em: string; por: string } | null };
+type Arquivo = { id: string; nome: string; paginas: number; documentos: { tipo: string; nome: string; de: number; ate: number }[] };
+type Nav = { arquivos: Arquivo[]; onView: (v: Ver) => void };
+type Checklist = { arquivos?: Arquivo[]; passos: Passo[]; obrigatorios: number; preenchidos: number; indice: { arquivos: number; paginas: number; sem_indice: string[]; sem_indice_ids: string[] }; salarios: Grade; qualidade: Qualidade; concluida: { em: string; por: string } | null };
 type Valor = { valor: string; texto: string; caixa: number[] };
 type Hit = { arquivo: string; arquivo_nome: string; pagina: number; documento: string; tipo_documento: string; linha: number; trecho: string; seguinte: string;
   caixa: number[]; valores: Valor[]; ocr: boolean; numeros: string[]; preferido: boolean; legibilidade?: Nivel };
@@ -129,6 +132,7 @@ export function RemessaTce({ jobId, onReread }: { jobId: string; onReread?: () =
         <div className="min-w-0 space-y-3">
           <Card className="space-y-2 p-3 text-xs">
             <div className="font-medium">{item ? <>Buscar: <span className="text-primary">{item.rotulo}</span></> : "Buscar nos documentos"}</div>
+            {item?.ajuda && <HelpBox ajuda={item.ajuda} />}
             <div className="flex gap-2">
               <Input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="Ex.: nascimento, portaria, previdência" aria-label="Buscar nos documentos" />
               <Button size="sm" onClick={run}><Search /> Buscar</Button>
@@ -140,7 +144,7 @@ export function RemessaTce({ jobId, onReread }: { jobId: string; onReread?: () =
             : <Hits res={res.data} loading={res.isLoading} q={query.q} item={item} base={base} onView={setVer} onChanged={mutate} />}
           {item?.tipo === "salarios" && <SalaryGrid grade={data.salarios} base={base} onView={setVer} onChanged={mutate} />}
         </div>
-        <PageView base={base} ver={ver} />
+        <PageView base={base} ver={ver} pick={{ item: item ?? null, onChanged: mutate, onView: setVer }} nav={data.arquivos ? { arquivos: data.arquivos, onView: setVer } : undefined} />
       </div>
     </div>
   );
@@ -159,16 +163,68 @@ function Checklist({ data, current, onPick }: { data: Checklist; current: string
             <span className={cn("text-2xs tabular-nums", p.completo ? "text-success" : "text-muted-foreground")}>{p.feitos}/{p.total}</span>
           </div>
           {p.itens.map((i) => (
-            <button key={i.chave} type="button" disabled={i.tipo === "documento"} onClick={() => onPick(i)}
+            <div key={i.chave} className="group relative">
+            <button type="button" disabled={i.tipo === "documento"} onClick={() => onPick(i)}
+              aria-describedby={i.ajuda ? `ajuda-${i.chave}` : undefined}
               className={cn("flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left hover:bg-muted disabled:cursor-default disabled:hover:bg-transparent",
                 current === i.chave && "bg-primary-soft text-primary")}>
               {i.preenchido ? <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" /> : <Circle className={cn("mt-0.5 h-3.5 w-3.5 shrink-0", i.obrigatorio ? "text-warning" : "text-muted-foreground")} />}
               <span className="min-w-0">{i.rotulo}{!i.obrigatorio && <span className="text-muted-foreground"> (se houver)</span>}
                 {i.dado && !Array.isArray(i.dado) && <span className="block truncate text-2xs text-muted-foreground">{showValue(i.tipo, i.dado.valor)}</span>}
                 {Array.isArray(i.dado) && i.dado.length > 0 && <span className="block text-2xs text-muted-foreground">{i.dado.length} linha(s)</span>}</span>
-            </button>))}
+              {i.ajuda && <HelpCircle className="ml-auto mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/50 group-hover:text-primary" aria-hidden />}
+            </button>
+            {i.ajuda && <HelpPop id={`ajuda-${i.chave}`} item={i} />}
+            </div>))}
         </div>))}
     </Card>
+  );
+}
+
+/** Origem do dado já escolhido: arquivo e página (ou "digitado"). */
+function originOf(d: Item["dado"]): string {
+  const o = Array.isArray(d) ? d[0] : d;
+  if (!o) return "";
+  if (o.digitado) return `digitado na tela${o.arquivo_nome ? ` (com ${o.arquivo_nome} · pág. ${o.pagina} aberta)` : ""}`;
+  return o.arquivo_nome ? `${o.arquivo_nome} · pág. ${o.pagina}${o.selecionado ? " (área selecionada na página)" : ""}${Array.isArray(d) && d.length > 1 ? ` (e mais ${d.length - 1})` : ""}` : "";
+}
+
+function HelpLines({ ajuda }: { ajuda: Ajuda }) {
+  return (
+    <dl className="space-y-1.5">
+      <div><dt className="font-semibold text-foreground">O que é</dt><dd>{ajuda.o_que}</dd></div>
+      <div><dt className="font-semibold text-foreground">Por que o FATIMA pede</dt><dd>{ajuda.por_que}</dd></div>
+      <div><dt className="font-semibold text-foreground">Onde achar com segurança</dt><dd>{ajuda.onde}</dd></div>
+      {ajuda.documentos.length > 0 && (
+        <div><dt className="font-semibold text-foreground">A busca procura primeiro em</dt><dd>{ajuda.documentos.join(" · ")}</dd></div>)}
+    </dl>
+  );
+}
+
+/** Explicação ao passar o mouse (ou ao navegar com o teclado) no item do checklist. */
+function HelpPop({ id, item }: { id: string; item: Item }) {
+  const origem = originOf(item.dado);
+  return (
+    <div id={id} role="tooltip"
+      className="pointer-events-none invisible absolute left-full top-0 z-50 ml-2 w-80 rounded-lg border bg-popover p-3 text-xs leading-relaxed text-muted-foreground opacity-0 shadow-lg transition-opacity delay-0 group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100 group-hover:delay-300">
+      <div className="mb-1.5 font-semibold text-primary">{item.rotulo}{item.obrigatorio ? " · obrigatório" : " · se houver"}</div>
+      <HelpLines ajuda={item.ajuda!} />
+      {item.tipo !== "documento" && (
+        <div className="mt-2 border-t pt-1.5">
+          <span className="font-semibold text-foreground">{item.preenchido ? "Tirado de: " : "Situação: "}</span>
+          {item.preenchido ? (origem || "preenchido") : "ainda não preenchido — clique para buscar nos documentos"}
+        </div>)}
+    </div>
+  );
+}
+
+/** A mesma explicação fixa no quadro da busca do item escolhido (também serve em tela de toque). */
+function HelpBox({ ajuda }: { ajuda: Ajuda }) {
+  return (
+    <details className="rounded-md border border-primary/20 bg-primary-soft/40 p-2 text-muted-foreground" open>
+      <summary className="flex cursor-pointer select-none items-center gap-1 font-medium text-primary"><HelpCircle className="h-3.5 w-3.5" /> O que é, por que e onde achar</summary>
+      <div className="mt-1.5"><HelpLines ajuda={ajuda} /></div>
+    </details>
   );
 }
 
@@ -404,50 +460,185 @@ export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sug
 
 const ZOOMS = [1, 1.5, 2, 3, 4];
 
-/** Página com o trecho marcado: recorte em volta do dado (ou a página inteira), com zoom e rolagem. */
-function Viewer({ base, ver, big = false }: { base: string; ver: Ver; big?: boolean }) {
+type Lido = { texto: string; caixa: number[]; via: string; sugestao: string; arquivo: string; pagina: number };
+type Pick = { item: Item | null; onChanged: () => void; onView: (v: Ver) => void };
+
+/** Página com o trecho marcado: recorte em volta do dado (ou a página inteira), com zoom e rolagem. Em "Selecionar na
+ * página" a pessoa arrasta um retângulo sobre o dado; o sistema lê só a área e ela confere antes de usar. */
+function Viewer({ base, ver, big = false, pick, nav }: { base: string; ver: Ver; big?: boolean; pick?: Pick; nav?: Nav }) {
   const [inteira, setInteira] = useState(false);
   const [z, setZ] = useState(big ? 1 : 1);
+  const [sel, setSel] = useState(false);
+  const [drag, setDrag] = useState<number[] | null>(null);
+  const [lido, setLido] = useState<Lido | null>(null);
+  const [valor, setValor] = useState("");
+  const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => { setZ(1); }, [ver]);
+  const img = useRef<HTMLImageElement>(null);
+  const down = useRef(false);
+  useEffect(() => { setZ(1); setSel(false); setDrag(null); setLido(null); }, [ver]);
   useEffect(() => {  // mantém o trecho no meio ao aproximar
     const el = box.current;
-    if (el) { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; el.scrollTop = inteira ? 0 : (el.scrollHeight - el.clientHeight) / 2; }
-  }, [z, inteira]);
+    if (el && !sel) { el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2; el.scrollTop = inteira ? 0 : (el.scrollHeight - el.clientHeight) / 2; }
+  }, [z, inteira, sel]);
+  const full = inteira || sel;  // para selecionar, a página aparece inteira (a seleção vira coordenada da página)
   const width = Math.min(3200, Math.round((big ? 1800 : 1200) * z));
-  const src = `/api/backend/${base}/arquivo/${ver.arquivo}/pagina/${ver.pagina}/?largura=${width}${ver.caixa ? `&caixa=${ver.caixa.join(",")}` : ""}${inteira ? "&inteira=1" : ""}`;
+  const src = `/api/backend/${base}/arquivo/${ver.arquivo}/pagina/${ver.pagina}/?largura=${width}${ver.caixa ? `&caixa=${ver.caixa.join(",")}` : ""}${full ? "&inteira=1" : ""}`;
   const i = ZOOMS.indexOf(z);
+  const item = pick?.item ?? null;
+  const canPick = !!item && item.tipo !== "salarios" && item.tipo !== "documento";
+
+  const at = (e: React.MouseEvent) => {
+    const r = img.current!.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+  };
+  const start = (e: React.MouseEvent) => { e.preventDefault(); down.current = true; const [x, y] = at(e); setDrag([x, y, x, y]); setLido(null); };
+  const move = (e: React.MouseEvent) => { if (!down.current) return; const [x, y] = at(e); setDrag((d) => (d ? [d[0], d[1], x, y] : d)); };
+  const end = async () => {
+    if (!down.current || !drag) return;
+    down.current = false;
+    if (Math.abs(drag[2] - drag[0]) < 0.005 || Math.abs(drag[3] - drag[1]) < 0.003) { setDrag(null); return; }
+    setBusy(true);
+    try {
+      const r = await api<Lido>(`${base}/regiao`, { method: "POST", body: { item: item?.chave, arquivo: ver.arquivo, pagina: ver.pagina, fracao: drag } });
+      setLido(r);
+      setValor(r.sugestao || "");
+      if (!r.texto) toast.warning("Nada legível nessa área: selecione de novo, um pouco maior, ou digite o valor.");
+    } catch (e) { toast.error((e as Error).message); setDrag(null); } finally { setBusy(false); }
+  };
+  const use = async () => {
+    if (!lido || !item) return;
+    setBusy(true);
+    try {
+      await api(`${base}/regiao/usar`, { method: "POST", body: { item: item.chave, arquivo: lido.arquivo, pagina: lido.pagina, caixa: lido.caixa, texto: lido.texto, valor } });
+      toast.success(`${item.rotulo}: preenchido com a área selecionada (pág. ${lido.pagina}).`);
+      pick?.onChanged();
+      pick?.onView({ ...ver, caixa: lido.caixa });
+      setSel(false); setDrag(null); setLido(null);
+    } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+  };
+  const rect = drag && { left: `${Math.min(drag[0], drag[2]) * 100}%`, top: `${Math.min(drag[1], drag[3]) * 100}%`,
+    width: `${Math.abs(drag[2] - drag[0]) * 100}%`, height: `${Math.abs(drag[3] - drag[1]) * 100}%` };
+
   return (
     <div className="space-y-2">
+      {nav && <ProcessNav ver={ver} nav={nav} />}
       <div className="flex flex-wrap items-center gap-1">
         <Button size="icon" variant="outline" className="h-7 w-7" aria-label="Afastar" disabled={i <= 0} onClick={() => setZ(ZOOMS[i - 1])}><ZoomOut /></Button>
         <span className="w-12 text-center tabular-nums">{Math.round(z * 100)}%</span>
         <Button size="icon" variant="outline" className="h-7 w-7" aria-label="Aproximar" disabled={i >= ZOOMS.length - 1} onClick={() => setZ(ZOOMS[i + 1])}><ZoomIn /></Button>
-        <Button size="sm" variant="ghost" onClick={() => setInteira((v) => !v)}><RefreshCw /> {inteira ? "Só o trecho" : "Página inteira"}</Button>
+        {!sel && <Button size="sm" variant="ghost" onClick={() => setInteira((v) => !v)}><RefreshCw /> {inteira ? "Só o trecho" : "Página inteira"}</Button>}
+        {pick && (
+          <Button size="sm" variant={sel ? "default" : "outline"} disabled={!canPick && !sel}
+            title={canPick ? `Arraste o mouse sobre o dado na página para preencher "${item!.rotulo}"` : "Escolha antes um item do checklist (à esquerda)"}
+            onClick={() => { setSel((v) => !v); setDrag(null); setLido(null); }}>
+            <Crop /> {sel ? "Cancelar seleção" : "Selecionar na página"}
+          </Button>)}
       </div>
+      {sel && (
+        <div className="rounded-md border border-primary/30 bg-primary-soft/40 p-2">
+          {!lido && !busy && <>Arraste o mouse sobre o dado de <b className="text-primary">{item?.rotulo}</b> na página. O sistema lê só o que estiver dentro do retângulo.</>}
+          {busy && !lido && <span className="flex items-center gap-1"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Lendo a área selecionada…</span>}
+          {lido && (
+            <div className="space-y-1.5">
+              <div className="text-muted-foreground">Texto lido ({lido.via}):</div>
+              <pre className="max-h-28 overflow-auto whitespace-pre-wrap rounded border bg-background p-1.5 font-sans">{lido.texto || "— nada legível —"}</pre>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium">{item?.rotulo}:</span>
+                {item?.tipo === "opcao" && item.opcoes ? (
+                  <Select value={valor} onChange={(e) => setValor(e.target.value)} className="h-8 min-w-0 flex-1" aria-label={`Valor de ${item.rotulo}`}>
+                    <option value="">Selecione</option>
+                    {item.opcoes.map((o) => <option key={o} value={o}>{o}</option>)}
+                  </Select>
+                ) : (
+                  <Input value={valor} onChange={(e) => setValor(e.target.value)} onKeyDown={(e) => e.key === "Enter" && valor && use()}
+                    placeholder={PLACEHOLDER[item?.tipo ?? ""] ?? ""} className="h-8 min-w-0 flex-1" aria-label={`Valor de ${item?.rotulo}`} />)}
+                <Button size="sm" disabled={busy || (!valor && item?.tipo !== "linhas")} onClick={use}>{busy ? <Loader2 className="animate-spin" /> : <CheckCircle2 />} Usar</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setDrag(null); setLido(null); }}>Selecionar de novo</Button>
+              </div>
+              <div className="text-2xs text-muted-foreground">Confira e corrija o valor antes de usar. A origem (arquivo, página e área) fica guardada.</div>
+            </div>)}
+        </div>)}
       <div ref={box} className={cn("overflow-auto rounded border bg-white thin-scroll", big ? "max-h-[78vh]" : "max-h-[70vh]")}>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={src} alt={`Página ${ver.pagina}`} style={{ width: `${z * 100}%`, maxWidth: "none" }} className="block" />
+        <div className="relative" style={{ width: `${z * 100}%` }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img ref={img} src={src} alt={`Página ${ver.pagina}`} className="block w-full max-w-none select-none" draggable={false} />
+          {sel && (
+            <div className="absolute inset-0 cursor-crosshair" onMouseDown={start} onMouseMove={move} onMouseUp={end} onMouseLeave={end}>
+              {rect && <div className="absolute border-2 border-primary bg-primary/10" style={rect} />}
+            </div>)}
+        </div>
       </div>
     </div>
   );
 }
 
-function PageView({ base, ver }: { base: string; ver: Ver | null }) {
+/** Navegação pelo PROCESSO INTEIRO: arquivo, página anterior/seguinte, ir para a página e sumário dos documentos
+ * reconhecidos na leitura (pula direto para o contracheque, a ficha financeira...). */
+function ProcessNav({ ver, nav }: { ver: Ver; nav: Nav }) {
+  const arq = nav.arquivos.find((a) => a.id === ver.arquivo);
+  const [goto, setGoto] = useState(String(ver.pagina));
+  useEffect(() => { setGoto(String(ver.pagina)); }, [ver]);
+  if (!arq) return null;
+  const total = arq.paginas;
+  const go = (a: Arquivo, n: number) => nav.onView({ arquivo: a.id, pagina: Math.min(a.paginas, Math.max(1, n)), titulo: a.nome });
+  const here = arq.documentos.filter((d) => d.de <= ver.pagina && ver.pagina <= d.ate);
+  const docs = nav.arquivos.flatMap((a) => a.documentos.map((d) => ({ ...d, a })));
+  const key = (d: { a: Arquivo; de: number; tipo: string }) => `${d.a.id}|${d.de}|${d.tipo}`;
+  return (
+    <div className="space-y-1.5 rounded-md border bg-muted/40 p-2">
+      <div className="flex flex-wrap items-center gap-1">
+        {nav.arquivos.length > 1 && (
+          <Select value={arq.id} onChange={(e) => { const a = nav.arquivos.find((x) => x.id === e.target.value); if (a) go(a, 1); }}
+            className="h-7 w-auto max-w-[12rem] text-xs" aria-label="Arquivo do processo">
+            {nav.arquivos.map((a) => <option key={a.id} value={a.id}>{a.nome}</option>)}
+          </Select>)}
+        <Button size="icon" variant="outline" className="h-7 w-7" aria-label="Página anterior" disabled={ver.pagina <= 1} onClick={() => go(arq, ver.pagina - 1)}><ChevronLeft /></Button>
+        <span className="tabular-nums">pág.</span>
+        <Input value={goto} onChange={(e) => setGoto(e.target.value.replace(/\D/g, ""))} onFocus={(e) => e.target.select()}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          onBlur={() => { if (goto && Number(goto) !== ver.pagina) go(arq, Number(goto)); else setGoto(String(ver.pagina)); }}
+          className="h-7 w-12 px-1 text-center text-xs tabular-nums" aria-label="Ir para a página" />
+        <span className="tabular-nums">de {total}</span>
+        <Button size="icon" variant="outline" className="h-7 w-7" aria-label="Próxima página" disabled={ver.pagina >= total} onClick={() => go(arq, ver.pagina + 1)}><ChevronRight /></Button>
+        {docs.length > 0 && (
+          <Select value="" onChange={(e) => { const d = docs.find((x) => key(x) === e.target.value); if (d) go(d.a, d.de); }}
+            className="h-7 min-w-0 flex-1 text-xs" aria-label="Ir para um documento do processo">
+            <option value="">Ir para o documento… ({docs.length})</option>
+            {docs.map((d) => <option key={key(d)} value={key(d)}>{d.nome} — {d.de === d.ate ? `pág. ${d.de}` : `págs. ${d.de} a ${d.ate}`}{nav.arquivos.length > 1 ? ` (${d.a.nome})` : ""}</option>)}
+          </Select>)}
+      </div>
+      <div className="flex items-center gap-1 text-2xs text-muted-foreground">
+        <FileText className="h-3 w-3 shrink-0" />
+        {here.length ? <>Você está em: <b className="text-foreground">{here.map((d) => `${d.nome} (${d.de === d.ate ? `pág. ${d.de}` : `págs. ${d.de} a ${d.ate}`})`).join(" · ")}</b></>
+          : "Página sem documento reconhecido pela leitura."}
+      </div>
+    </div>
+  );
+}
+
+function PageView({ base, ver, pick, nav }: { base: string; ver: Ver | null; pick?: Pick; nav?: Nav }) {
   const [big, setBig] = useState(false);
-  if (!ver) return <Card className="hidden h-fit p-3 text-xs text-muted-foreground xl:block">Clique num resultado para ver a página com o trecho marcado.</Card>;
+  if (!ver) {
+    const first = nav?.arquivos[0];
+    return (
+      <Card className="hidden h-fit space-y-2 p-3 text-xs text-muted-foreground xl:block">
+        <p>Clique num resultado para ver a página com o trecho marcado.</p>
+        {first && <Button size="sm" variant="outline" onClick={() => nav!.onView({ arquivo: first.id, pagina: 1, titulo: first.nome })}><FileText /> Ver o processo inteiro</Button>}
+      </Card>);
+  }
   return (
     <Card className="h-fit space-y-2 p-3 text-xs xl:sticky xl:top-28">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate">{ver.titulo} · pág. {ver.pagina}</span>
         <Button size="sm" variant="outline" onClick={() => setBig(true)}><Maximize2 /> Ampliar</Button>
       </div>
-      <Viewer base={base} ver={ver} />
+      <Viewer base={base} ver={ver} pick={pick} nav={nav} />
       {big && (
         <Dialog open onOpenChange={(v) => !v && setBig(false)}>
           <DialogContent size="xl" className="max-w-[95vw]">
             <DialogHeader><DialogTitle>{ver.titulo} · pág. {ver.pagina}</DialogTitle></DialogHeader>
-            <DialogBody className="text-xs"><Viewer base={base} ver={ver} big /></DialogBody>
+            <DialogBody className="text-xs"><Viewer base={base} ver={ver} big pick={pick} nav={nav} /></DialogBody>
           </DialogContent>
         </Dialog>)}
     </Card>
@@ -531,7 +722,7 @@ export function SalaryOnly({ jobId }: { jobId: string }) {
           <SalaryGrid grade={data.salarios} base={base} onView={setVer} onChanged={mutate} simple sugestao={sug} />
           <ManualSalarySearch base={base} onView={setVer} onChanged={mutate} />
         </div>
-        <PageView base={base} ver={ver} />
+        <PageView base={base} ver={ver} nav={data.arquivos ? { arquivos: data.arquivos, onView: setVer } : undefined} />
       </div>
     </div>
   );

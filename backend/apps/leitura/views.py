@@ -100,7 +100,7 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
                           "implantar": "editar", "limpar": "editar", "finalidade": "editar", "manual": "editar", "excluir": "editar",
                           "buscar": "visualizar", "checklist": "visualizar", "selecionar": "editar", "limpar_dado": "editar",
                           "linha_tabela": "visualizar", "salarios": "editar", "salarios_remover": "editar", "salcontr": "visualizar",
-                          "salarios_automatico": "editar", "digitar": "editar", "salario_mes": "editar", "arquivos_tce": "visualizar",
+                          "salarios_automatico": "editar", "digitar": "editar", "regiao": "visualizar", "regiao_usar": "editar", "salario_mes": "editar", "arquivos_tce": "visualizar",
                           "concluir_remessa": "editar", "reabrir_remessa": "editar",
                           "planilha_proventos": "visualizar", "planilha_aplicar": "editar"}
 
@@ -208,7 +208,8 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         from . import busca
 
         job = self.get_object()
-        return Response({**busca.checklist(job), "dados": job.selections or {}, "salarios": busca.salary_grid(job)})
+        return Response({**busca.checklist(job), "dados": job.selections or {}, "salarios": busca.salary_grid(job),
+                         "arquivos": busca.files_index(job)})
 
     @action(detail=True, methods=["post"])
     def selecionar(self, request, pk=None):
@@ -290,6 +291,24 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         d = request.data
         return Response(busca.type_value(self.get_object(), d.get("item"), d.get("valor", ""), file_id=d.get("arquivo") or "",
                                          page=d.get("pagina"), user=request.user))
+
+    @action(detail=True, methods=["post"])
+    def regiao(self, request, pk=None):
+        """Lê a área que a pessoa selecionou na página (frações 0–1 da imagem mostrada)."""
+        from . import regiao
+
+        d = request.data
+        return Response(regiao.read_region(self.get_object(), d.get("item") or "", file_id=d.get("arquivo") or "",
+                                           page=int(d.get("pagina") or 0), frac=d.get("fracao") or []))
+
+    @action(detail=True, methods=["post"], url_path="regiao/usar")
+    def regiao_usar(self, request, pk=None):
+        from . import regiao
+
+        d = request.data
+        return Response(regiao.use_region(self.get_object(), d.get("item") or "", file_id=d.get("arquivo") or "",
+                                          page=int(d.get("pagina") or 0), box=d.get("caixa"), text=d.get("texto", ""),
+                                          value=d.get("valor", ""), user=request.user))
 
     @action(detail=True, methods=["post"], url_path="salarios/mes")
     def salario_mes(self, request, pk=None):

@@ -333,3 +333,12 @@ def test_planilha_de_proventos_pela_legislacao(institution, master, client_for):
     c.post(f"{base}/digitar/", {"item": "processo.tipo", "valor": "Pensão de servidor civil"}, format="json")
     itens = [i["chave"] for p in c.get(f"{base}/checklist/").json()["passos"] for i in p["itens"]]
     assert "pensao.processo_tce" in itens
+
+
+def test_sumario_do_processo_para_o_visualizador(institution, master, client_for):
+    job = _job(institution)
+    r = client_for(master).get(f"{URL}/{job.pk}/checklist/")
+    assert r.status_code == 200, r.content
+    arqs = {a["nome"]: a for a in r.json()["arquivos"]}
+    assert arqs["ficha.pdf"]["paginas"] == 2
+    assert arqs["ficha.pdf"]["documentos"] == [{"tipo": "FICHA_FINANCEIRA", "nome": "Ficha financeira", "de": 1, "ate": 2}]

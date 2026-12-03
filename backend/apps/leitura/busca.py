@@ -868,11 +868,28 @@ def salary_grid(job: ReadingJob) -> dict:
 
 
 # ------------------------------------------------------------------ checklist e arquivo
+def files_index(job: ReadingJob) -> list[dict]:
+    """Sumário do processo para o visualizador: cada arquivo com o total de páginas e os documentos reconhecidos na
+    leitura (tipo e intervalo de páginas), para navegar pelo processo inteiro e pular direto para um documento."""
+    out = []
+    for rf in _files(job):
+        docs = []
+        for d in (rf.result or {}).get("documentos", []):
+            ini = d.get("pagina_inicial") or 1
+            docs.append({"tipo": d.get("tipo", "OUTRO"), "nome": d.get("tipo_display") or d.get("tipo", ""),
+                         "de": ini, "ate": d.get("pagina_final") or ini})
+        docs.sort(key=lambda x: x["de"])
+        out.append({"id": str(rf.pk), "nome": rf.file_name, "paginas": rf.pages_total or len(rf.pages or []) or 1,
+                    "documentos": docs})
+    return out
+
+
 def checklist(job: ReadingJob) -> dict:
     sel = job.selections or {}
     options = _options()
     from .rpps import legislacao_local
 
+    from .ajuda import help_for, help_for_doc
     from .rpps import aviso_forma_admissao, forma_admissao_sugerida
 
     suggestions = {"ato.legislacao_local": legislacao_local(job.institution) or None,
@@ -897,12 +914,13 @@ def checklist(job: ReadingJob) -> dict:
                           "preenchido": done, "dado": v if kind != "salarios" else None, "opcoes": options.get(key),
                           "sugestao": suggestions.get(key) if not done else None,
                           "aviso": (aviso_forma_admissao(job.institution, _val_of(sel, "vinculo.admissao"))
-                                    if key == "vinculo.forma_admissao" else "") or None})
+                                    if key == "vinculo.forma_admissao" else "") or None,
+                          "ajuda": help_for(key, prefer)})
         if n == 7:
             found = {d.get("tipo") for rf in _files(job) for d in (rf.result or {}).get("documentos", [])}
             for n_doc, (label, kinds) in enumerate(DOCS):
                 items.append({"chave": f"doc.{kinds[0]}" + (f".{n_doc}" if [k for _, k in DOCS].count(kinds) > 1 else ""), "rotulo": label, "tipo": "documento", "busca": "", "obrigatorio": False,
-                              "preenchido": bool(found & set(kinds)), "dado": None})
+                              "preenchido": bool(found & set(kinds)), "dado": None, "ajuda": help_for_doc(label)})
         need = [i for i in items if i["obrigatorio"]]
         steps.append({"numero": n, "titulo": title, "itens": items, "feitos": sum(1 for i in items if i["preenchido"]),
                       "total": len(items), "completo": all(i["preenchido"] for i in need)})

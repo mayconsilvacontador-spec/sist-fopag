@@ -357,7 +357,14 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   `components/leitura/remessa.tsx`: É A TELA de `/deliberacao260/leitura/[id]` (pedido do usuário: sem as 10 etapas no topo e sem a aba
   "Leitura automática"; enquanto lê, `ReadingProgress`; resumo com barra de progresso e um botão por passo; "Gerar os arquivos para o
   FATIMA" = `arquivos-tce/` → ZIP com SalContr/UltRemun/Provento/TempServAntes no leiaute 2014 (`tce_files`, helpers de `del260`) +
-  Passo1_Informacoes_iniciais.txt (o FATIMA não importa o passo 1) + LEIA-ME). `CHECKLIST` = o que o FATIMA pede por passo (chave, tipo, busca pronta, documentos preferidos); a busca
+  Passo1_Informacoes_iniciais.txt (o FATIMA não importa o passo 1) + LEIA-ME). `CHECKLIST` = o que o FATIMA pede por passo (chave, tipo, busca pronta, documentos preferidos); AJUDA DIDÁTICA (`leitura/ajuda.py`,
+  pedido do usuário): cada item (e documento do passo 7) tem "o que é / por que o FATIMA pede / onde achar com segurança" (`item.ajuda`),
+  mostrada ao passar o mouse no checklist (`HelpPop`, com a origem do dado escolhido) e fixa no quadro da busca (`HelpBox`);
+  SELECIONAR NA PÁGINA (`leitura/regiao.py`, endpoints `regiao/` e `regiao/usar/`, botão no visualizador): a pessoa arrasta um
+  retângulo (frações da imagem da página inteira) → texto do PDF ou OCR só do recorte a 400 dpi → valor sugerido pelo tipo →
+  conferido (`_typed`) e gravado com arquivo/página/caixa e `selecionado: true` (testes `tests/test_regiao_selecionada.py`);
+  PROCESSO INTEIRO no visualizador (`ProcessNav`; `checklist` devolve `arquivos` = `busca.files_index`: páginas e documentos
+  reconhecidos com intervalo): anterior/seguinte, ir para a página, "Ir para o documento…" e "Você está em: ..."; a busca
   (`buscar/?q&item`) percorre `ReadingFile.pages` (linhas com posição, guardadas na leitura LOCAL — arquivos lidos antes precisam de
   "Ler de novo") e traz os valores do tipo do item; `selecionar/` grava em `ReadingJob.selections` com a ORIGEM (arquivo, página, caixa).
   Salários: linhas da ficha financeira → `table_row` (ficha ANUAL: colunas Jan..Dez pelo cabeçalho ou pelo alinhamento dos valores,
