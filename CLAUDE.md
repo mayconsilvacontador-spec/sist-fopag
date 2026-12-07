@@ -412,7 +412,9 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   cartões ("Tenho o processo em PDF" → `/deliberacao260/nova/pdf`, que também tem o card "só salários"; "Vou digitar os dados" →
   `/deliberacao260/nova/digitacao`, nome + nº do processo) e "Remessas criadas" (origem Importada (PDF)/Digitada, situação Lendo/Em
   andamento/Arquivos gerados (`ReadingJob.arquivos_gerados_em`, gravado no download do ZIP)/Concluída, % preenchido = `fill_rate`). Testes
-  `tests/test_digitacao_del260.py`.
+  `tests/test_digitacao_del260.py`. ACUMULAÇÃO: item `acumulacao.vinculos` (linhas "órgão | matrícula | município | cargo", aparece e é obrigatório só com
+  acumulacao = SIM — `busca.conditional`) → Acumula.txt (179 posições; órgão e matrícula são CHAVE no leiaute). Arquivos da remessa
+  conferidos campo a campo com o PDF oficial do leiaute (dez/2026): tamanhos, N/AN/V/D, códigos, chave igual em todos.
 - `reports` (relatórios): catálogo em `apps/reports/registry.py` (`@report(codigo, modulo, titulo, descricao, filtros)`
   → colunas/linhas/totais); definições em `definitions.py` (previdenciários, benefícios, folha, financeiros, gerenciais,
   estatísticos, eSocial) e nos apps (ex.: `provadevida/reports.py`). Tela genérica `components/reports/reports-page.tsx`

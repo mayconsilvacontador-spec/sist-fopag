@@ -152,6 +152,10 @@ AJUDA = {
         "Se o servidor acumula outro cargo, emprego ou proventos.",
         "O TCE confere se a acumulação é permitida (CF, art. 37, XVI).",
         "Declaração de acumulação assinada pelo servidor."),
+    "acumulacao.vinculos": (
+        "Os dados do outro vínculo que o servidor acumula: órgão (ou entidade), matrícula, município e cargo.",
+        "Vão para o Acumula.txt do FATIMA (passo 6), para o TCE conferir se a acumulação é permitida.",
+        "Declaração de acumulação do servidor; se faltar algum dado, ficha funcional ou certidão do outro órgão."),
 }
 
 # documentos do passo 7 (rótulo de busca.DOCS) -> (por que anexar, o que o documento deve mostrar)

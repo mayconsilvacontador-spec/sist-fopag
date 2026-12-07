@@ -685,9 +685,13 @@ def from_selections(c, job, user=None) -> list[str]:
         extra["sem_acumulacao"] = True
         done.append("Acumulação: não há (remessa)")
     elif acc == "SIM" and not c.acumulacoes:
-        c.acumulacoes = [{"orgao": "", "matricula": "", "municipio": "", "cargo": ""}]
+        from apps.leitura.busca import acumula_fields
+
+        rows = [f for f in (acumula_fields(r.get("trecho", "")) for r in sel.get("acumulacao.vinculos") or []) if f]
+        c.acumulacoes = rows[:5] or [{"orgao": "", "matricula": "", "municipio": "", "cargo": ""}]
         c.save(update_fields=["acumulacoes", "updated_at"])
-        done.append("Acumulação: declarada na remessa — complete órgão, matrícula, ente e cargo")
+        done.append("Acumulação: outro vínculo da remessa" if rows
+                    else "Acumulação: declarada na remessa — complete órgão, matrícula, ente e cargo")
     c.del260_extra = extra
     c.save(update_fields=["del260_extra", "updated_at"])
     return done

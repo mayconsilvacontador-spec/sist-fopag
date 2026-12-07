@@ -233,15 +233,19 @@ function LinesField({ item, id, readOnly, busy, onAdd, onRemove }: { item: Item;
   onAdd: (v: string) => Promise<void>; onRemove: (i: number) => void }) {
   const rows = (Array.isArray(item.dado) ? item.dado : []) as (Origem & { valores: string[] })[];
   const tempo = item.chave === "tempo.certidoes";
+  const acumula = item.chave === "acumulacao.vinculos";
+  const [e, setE] = useState("");
   const [a, setA] = useState("");
   const [b, setB] = useState("");
   const [c, setC] = useState(tempo ? ORIGENS[0][0] : "");
   const [d, setD] = useState("");
-  const ok = tempo ? a && b : a.trim() && b.trim();
+  const ok = tempo ? a && b : acumula ? a.trim() && b.trim() && e.trim() : a.trim() && b.trim();
   const add = async () => {
     if (!ok) return;
-    await onAdd(tempo ? `${c} ${a} a ${b}${d ? ` ${d} dias` : ""}` : `${a.trim()} ${money(b)}`);
-    setA(""); setB(""); setD("");
+    const clean = (x: string) => x.replace(/\|/g, " ").trim();
+    await onAdd(tempo ? `${c} ${a} a ${b}${d ? ` ${d} dias` : ""}`
+      : acumula ? [a, b, d, e].map(clean).join(" | ") : `${a.trim()} ${money(b)}`);
+    setA(""); setB(""); setD(""); setE("");
   };
   return (
     <div className="space-y-1.5">
@@ -255,7 +259,16 @@ function LinesField({ item, id, readOnly, busy, onAdd, onRemove }: { item: Item;
         </ul>)}
       {!readOnly && (
         <div className="flex flex-wrap items-end gap-2 rounded border border-dashed p-2">
-          {tempo ? (
+          {acumula ? (
+            <>
+              <FormField label="Órgão ou entidade" htmlFor={id} className="min-w-0 flex-1"><Input id={id} className="h-8" value={a} onChange={(ev) => setA(ev.target.value)}
+                placeholder="ex.: Secretaria Estadual de Saúde" /></FormField>
+              <FormField label="Matrícula" htmlFor={`${id}-m`}><Input id={`${id}-m`} className="h-8 w-28" value={b} onChange={(ev) => setB(ev.target.value)} /></FormField>
+              <FormField label="Município" htmlFor={`${id}-u`}><Input id={`${id}-u`} className="h-8 w-40" value={d} onChange={(ev) => setD(ev.target.value)} /></FormField>
+              <FormField label="Cargo" htmlFor={`${id}-c`} className="min-w-0 flex-1"><Input id={`${id}-c`} className="h-8" value={e} onChange={(ev) => setE(ev.target.value)}
+                onKeyDown={(ev) => ev.key === "Enter" && add()} placeholder="ex.: Professor" /></FormField>
+            </>
+          ) : tempo ? (
             <>
               <FormField label="Origem" htmlFor={`${id}-o`}><Select id={`${id}-o`} className="h-8" value={c} onChange={(e) => setC(e.target.value)}>
                 {ORIGENS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select></FormField>

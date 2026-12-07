@@ -42,7 +42,9 @@ def test_remessa_por_digitacao_do_inicio_ao_relatorio(institution, master, clien
     nome = next(i for i in p["passos"][0]["itens"] if i["chave"] == "servidor.nome")
     assert nome["situacao"] == "FALTA" and nome["nota"]
     docs = p["passos"][-1]["itens"]
-    assert all(d["situacao"] == "ANEXAR" for d in docs)  # sem PDF: os documentos são anexados direto no FATIMA
+    assert all(d["situacao"] == "ANEXAR" for d in docs)
+    assert not any(i["chave"] == "acumulacao.vinculos" for s in p["passos"] for i in s["itens"])  # só se acumular
+    assert next(f for f in p["arquivos"] if f["arquivo"] == "Acumula.txt")["situacao"] == "NAO_SE_APLICA"  # sem PDF: os documentos são anexados direto no FATIMA
 
     for item, valor in (("servidor.nome", "Servidora Fictícia"), ("vinculo.matricula", "900123"),
                         ("vinculo.admissao", "15/03/2010"), ("ato.vigencia", "01/06/2010"),
@@ -71,7 +73,20 @@ def test_remessa_por_digitacao_do_inicio_ao_relatorio(institution, master, clien
     sal = next(i for i in p["passos"][3]["itens"] if i["chave"] == "salarios")
     assert sal["situacao"] == "FALTA" and sal["faltando"] == ["05/2010"]
     acum = next(i for i in p["passos"][5]["itens"] if i["chave"] == "acumulacao")
-    assert acum["situacao"] == "CONFERIR"
+    assert acum["situacao"] == "CONSTA"
+    # acumula = SIM: os dados do outro vínculo passam a ser obrigatórios e vão para o Acumula.txt
+    outro = next(i for i in p["passos"][5]["itens"] if i["chave"] == "acumulacao.vinculos")
+    assert outro["obrigatorio"] and outro["situacao"] == "FALTA"
+    assert next(f for f in p["arquivos"] if f["arquivo"] == "Acumula.txt")["situacao"] == "FALTA"
+    r = c.post(f"{URL}/{jid}/digitar/", {"item": "acumulacao.vinculos", "valor": "Secretaria Fictícia | 4455"}, format="json")
+    assert r.status_code == 409
+    r = c.post(f"{URL}/{jid}/digitar/", {"item": "acumulacao.vinculos", "valor": "Secretaria Fictícia |  | Cidade | Médico"}, format="json")
+    assert r.status_code == 409  # matrícula do outro vínculo é chave no leiaute
+    r = c.post(f"{URL}/{jid}/digitar/", {"item": "acumulacao.vinculos",
+                                         "valor": "Secretaria Fictícia de Saúde | 4455 | Cidade Fictícia | Médico"}, format="json")
+    assert r.status_code == 200, r.json()
+    p = c.get(f"{URL}/{jid}/pendencias/").json()
+    assert next(f for f in p["arquivos"] if f["arquivo"] == "Acumula.txt")["situacao"] == "PRONTO"
     sal_file = next(f for f in p["arquivos"] if f["arquivo"] == "SalContr.txt")
     assert sal_file["situacao"] == "FALTA"
     tempo = next(f for f in p["arquivos"] if f["arquivo"] == "TempServAntes.txt")
@@ -91,6 +106,10 @@ def test_remessa_por_digitacao_do_inicio_ao_relatorio(institution, master, clien
     institution.save(update_fields=["sigfis_code"])
     r = c.get(f"{URL}/{jid}/arquivos-tce/?orgao=0456")
     assert r.status_code == 200, r.content[:300]
+    import zipfile
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    acc = z.read("Acumula.txt").decode("latin-1").splitlines()[0]
+    assert len(acc) == 179 and acc[39:89].rstrip() == "Secretaria Fictícia de Saúde" and acc[129:].rstrip() == "Médico"
     assert ReadingJob.objects.get(pk=jid).arquivos_gerados_em is not None
 
 

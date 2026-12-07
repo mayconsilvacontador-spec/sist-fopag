@@ -72,7 +72,34 @@ CHECKLIST = [
     ("proventos.rubricas", "Parcelas dos proventos", 5, "linhas", "proventos", ["MEMORIA_CALCULO", "CONTRACHEQUE"], True),
     ("proventos.refixacao", "Houve refixação dos proventos depois da data de validade", 5, "sim_nao", "refixa", ["ATO", "PORTARIA_OUTRA"], False),
     ("acumulacao", "Acumulação de cargos", 6, "sim_nao", "acumula", ["DECLARACAO_ACUMULACAO"], True),
+    # só aparece (e passa a ser obrigatório) quando "acumulacao" = SIM; vai para o Acumula.txt
+    ("acumulacao.vinculos", "Outro vínculo acumulado (órgão, matrícula, município e cargo)", 6, "linhas", "acumula",
+     ["DECLARACAO_ACUMULACAO"], False),
 ]
+
+
+def conditional(key: str, sel: dict) -> tuple[bool, bool]:
+    """(mostrar, obrigatório) dos itens que dependem de outra resposta: pensão → nº do processo da inatividade;
+    acumula = SIM → dados do outro vínculo."""
+    if key == "pensao.processo_tce":
+        on = "pens" in plain(str((sel.get("processo.tipo") or {}).get("valor", "")))
+        return on, on
+    if key == "acumulacao.vinculos":
+        on = (sel.get("acumulacao") or {}).get("valor") == "SIM"
+        return on, on
+    return True, False
+
+
+ACUMULA_FIELDS = ("orgao", "matricula", "municipio", "cargo")
+
+
+def acumula_fields(text: str) -> dict | None:
+    """Linha do outro vínculo: "órgão | matrícula | município | cargo". Órgão e matrícula são CHAVE no leiaute do
+    Acumula.txt (obrigatórios para importar); o cargo também é exigido aqui (o TCE confere a acumulação por ele)."""
+    parts = [p.strip() for p in str(text or "").split("|")]
+    if len(parts) != 4 or not parts[0] or not parts[1] or not parts[3]:
+        return None
+    return dict(zip(ACUMULA_FIELDS, parts))
 def _options() -> dict:
     from apps.concessao.models import ActNature, ValidityClass
 
@@ -439,6 +466,12 @@ def type_value(job: ReadingJob, key: str, value: str, *, file_id: str = "", page
         text = (value or "").strip()
         if len(text) < 3:
             raise BusinessRuleError("Digite a linha (ex.: período, rubrica e valor).")
+        if key == "acumulacao.vinculos":
+            f = acumula_fields(text)
+            if not f:
+                raise BusinessRuleError("Informe o outro vínculo assim: órgão | matrícula | município | cargo "
+                                        "(órgão, matrícula e cargo são obrigatórios).")
+            text = " | ".join(f[k] for k in ACUMULA_FIELDS)
         data[key] = list(data.get(key) or []) + [{**src, "trecho": text[:240], "valores": [m.group(0) for m in MONEY.finditer(text)]}]
     else:
         v = _typed(item[3], value)
@@ -905,9 +938,10 @@ def checklist(job: ReadingJob) -> dict:
         for key, label, step, kind, query, prefer, required in CHECKLIST:
             if step != n:
                 continue
-            if key == "pensao.processo_tce" and not pensao:
+            show, cond = conditional(key, sel)
+            if not show:
                 continue
-            required = required or (key == "pensao.processo_tce")
+            required = required or cond
             v = sel.get(key)
             done = bool(v) if kind != "salarios" else bool(sel.get("salarios"))
             items.append({"chave": key, "rotulo": label, "tipo": kind, "busca": query, "obrigatorio": required,
@@ -1168,7 +1202,7 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
                 continue
             desc, value = parsed
             if name == "UltRemun.txt":
-                line = key + AN(desc, 20) + AN("", 100) + AN(_correlation(desc), 10) + DEC3(0, 6) + V(value)
+                line = key + AN(desc, 20) + AN("", 100) + AN(_correlation(desc), 10) + DEC3(None, 6) + V(value)
             else:
                 line = key + AN(desc, 20) + AN(fund, 100) + AN(_correlation(desc), 10) + DEC3(factor, 5) + DEC3(None, 6) + V(value)
             assert len(line) == size
@@ -1215,7 +1249,20 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
         warnings.append("TempServAntes.txt: confira a natureza de cada período (01 INSS privado, 02 INSS público, "
                         "03 RPPS de outro órgão, 04 Forças Armadas).")
     if (sel.get("acumulacao") or {}).get("valor") == "SIM":
-        warnings.append("Acumulação: o servidor acumula cargo — informe órgão, matrícula, município e cargo do outro vínculo na tela do FATIMA.")
+        acc = []
+        for r in sel.get("acumulacao.vinculos") or []:
+            f = acumula_fields(r.get("trecho", ""))
+            if not f:
+                warnings.append(f"Acumula.txt: linha fora do formato órgão | matrícula | município | cargo ignorada — {r.get('trecho', '')[:60]}")
+                continue
+            line = key + AN(f["orgao"], 50) + AN(f["matricula"], 10) + AN(f["municipio"], 30) + AN(f["cargo"], 50)
+            assert len(line) == 179
+            acc.append(line)
+        if acc:
+            files["Acumula.txt"] = acc
+        else:
+            warnings.append("Acumulação: o servidor acumula cargo, mas o outro vínculo não foi informado (passo 6) — "
+                            "Acumula.txt não gerado.")
     resumo = ["DADOS DO PASSO 1 (INFORMAÇÕES INICIAIS) — digitar na tela do FATIMA", "",
               "ATENÇÃO: a matrícula e o órgão do passo 1 têm de ser IGUAIS aos dos arquivos, senão o FATIMA recusa a",
               f"importação (matrícula não localizada): matrícula {matricula} · órgão SIGFIS {org} · processo {processo}.", ""]
@@ -1238,6 +1285,14 @@ def tce_files(job: ReadingJob, organ_code: str, matricula: str = "", processo: s
             "contagem": {n: len(lines) for n, lines in files.items()}, "matricula": matricula, "processo": processo}
 
 
+def _latin_text(text: str) -> bytes:
+    """Texto de apoio (LEIA-ME, passo 1) em Latin-1 sem "?" no lugar de travessão, aspas curvas e setas."""
+    for a, b in (("—", "-"), ("–", "-"), ("“", '"'), ("”", '"'), ("’", "'"), ("›", ">"),
+                 ("→", "->")):
+        text = text.replace(a, b)
+    return text.encode("latin-1", "replace")
+
+
 def tce_zip(job: ReadingJob, organ_code: str, matricula: str = "", processo: str = "") -> tuple[bytes, str]:
     import io
     import zipfile
@@ -1249,13 +1304,13 @@ def tce_zip(job: ReadingJob, organ_code: str, matricula: str = "", processo: str
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in data["arquivos"].items():
             z.writestr(name, text.encode("latin-1", "replace"))
-        z.writestr("Passo1_Informacoes_iniciais.txt", data["resumo"].encode("latin-1", "replace"))
+        z.writestr("Passo1_Informacoes_iniciais.txt", _latin_text(data["resumo"]))
         readme = ["ARQUIVOS PARA O FATIMA (TCE-RJ) — Mais > Importar Arquivos", "",
                   "Importe cada arquivo no tipo correspondente: SalContr = Salário Contribuição; UltRemun = Última Remuneração;",
-                  "Provento = Proventos; TempServAntes e TempServApos = Tempo Serviço Contribuição.",
+                  "Provento = Proventos; TempServAntes e TempServApos = Tempo Serviço Contribuição; Acumula = Acumulação.",
                   "As informações iniciais (passo 1) não têm arquivo: digite-as no FATIMA com o Passo1_Informacoes_iniciais.txt.",
                   "", "Gerar não é enviar: confira cada arquivo antes de importar.", "", "AVISOS:"] + [f"- {w}" for w in data["avisos"]]
-        z.writestr("LEIA-ME.txt", "\r\n".join(readme).encode("latin-1", "replace"))
+        z.writestr("LEIA-ME.txt", _latin_text("\r\n".join(readme)))
     log_event("EXPORT", module=MODULE, obj=job, object_repr=f"{job} — arquivos do FATIMA ({', '.join(data['arquivos'])})")
     ReadingJob.objects.filter(pk=job.pk).update(arquivos_gerados_em=timezone.now())
     return buf.getvalue(), f"FATIMA_{re.sub(r'[^0-9A-Za-z]', '', str(data['matricula']))}.zip"

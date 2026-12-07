@@ -268,7 +268,7 @@ function TypeIn({ item, base, ver, onChanged }: { item: Item; base: string; ver:
         <Select value={v} onChange={(e) => setV(e.target.value)} className="h-8 w-40"><option value="">Selecione</option>
           <option value="SIM">{item.chave === "acumulacao" ? "Acumula" : "Sim"}</option><option value="NAO">{item.chave === "acumulacao" ? "Não acumula" : "Não"}</option></Select>
       ) : (
-        <Input value={v} onChange={(e) => setV(maskByType(item.tipo, e.target.value))} onKeyDown={(e) => e.key === "Enter" && v && save()} placeholder={PLACEHOLDER[item.tipo] ?? ""}
+        <Input value={v} onChange={(e) => setV(maskByType(item.tipo, e.target.value))} onKeyDown={(e) => e.key === "Enter" && v && save()} placeholder={item.chave === "acumulacao.vinculos" ? "órgão | matrícula | município | cargo" : PLACEHOLDER[item.tipo] ?? ""}
           inputMode={item.tipo === "data" || item.tipo === "competencia" ? "numeric" : undefined} className="h-8 min-w-0 flex-1" aria-label={`Digitar ${item.rotulo}`} />
       )}
       <Button size="sm" variant="outline" disabled={!v || busy} onClick={save}>{busy ? <Loader2 className="animate-spin" /> : null} Gravar</Button>

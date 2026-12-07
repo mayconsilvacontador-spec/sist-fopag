@@ -65,11 +65,10 @@ def create(inst, title: str, user=None) -> ReadingJob:
 # ------------------------------------------------------------------ andamento (lista)
 def fill_rate(job: ReadingJob) -> dict:
     """Obrigatórios preenchidos (mesma regra do checklist, sem ler as páginas — serve para a lista)."""
-    from .busca import CHECKLIST, plain
+    from .busca import CHECKLIST, conditional
 
     sel = job.selections or {}
-    pensao = "pens" in plain(str((sel.get("processo.tipo") or {}).get("valor", "")))
-    req = [k for k, *_, r in CHECKLIST if r or (k == "pensao.processo_tce" and pensao)]
+    req = [k for k, *_, r in CHECKLIST if r or conditional(k, sel)[1]]
     done = sum(1 for k in req if sel.get(k))
     return {"obrigatorios": len(req), "preenchidos": done, "pct": round(done * 100 / len(req)) if req else 0}
 
@@ -282,6 +281,7 @@ FILE_INFO = [  # (arquivo, nome no "Importar Arquivos" do FATIMA, itens de que d
     ("UltRemun.txt", "Última Remuneração", ["ultima.competencia", "ultima.rubricas", "vinculo.matricula", "processo.numero"], True),
     ("Provento.txt", "Proventos", ["proventos.rubricas", "vinculo.matricula", "processo.numero"], True),
     ("TempServAntes.txt", "Tempo Serviço Contribuição", ["tempo.certidoes"], False),
+    ("Acumula.txt", "Acumulação", ["acumulacao.vinculos", "vinculo.matricula", "processo.numero"], False),
 ]
 
 
@@ -315,19 +315,19 @@ def _origin(v) -> str:
 def pendencias(job: ReadingJob) -> dict:
     """O que falta (e o que conferir) para gerar os arquivos do FATIMA, item a item, com onde achar o dado."""
     from .ajuda import help_for
-    from .busca import CHECKLIST, DOCS, STEPS, _files, _period, _rubric, plain
+    from .busca import CHECKLIST, DOCS, STEPS, _files, _period, _rubric, acumula_fields, conditional
     from .rpps import aviso_forma_admissao, status as rpps_status
 
     sel = job.selections or {}
-    pensao = "pens" in plain(str((sel.get("processo.tipo") or {}).get("valor", "")))
     leitor = job.mode != "DIGITACAO"
     steps = []
     for n, title in STEPS.items():
         items = []
         for key, label, step, kind, _q, prefer, required in CHECKLIST:
-            if step != n or (key == "pensao.processo_tce" and not pensao):
+            show, cond = conditional(key, sel)
+            if step != n or not show:
                 continue
-            required = required or key == "pensao.processo_tce"
+            required = required or cond
             v = sel.get(key)
             ajuda = help_for(key, prefer) or {}
             row = {"chave": key, "rotulo": label, "obrigatorio": required, "valor": "", "origem": _origin(v), "nota": ""}
@@ -343,11 +343,13 @@ def pendencias(job: ReadingJob) -> dict:
                         bad.append(t[:50])
                     if key in ("ultima.rubricas", "proventos.rubricas") and not _rubric(t):
                         bad.append(t[:50])
+                    if key == "acumulacao.vinculos" and not acumula_fields(t):
+                        bad.append(t[:50])
                 if not lines:
                     row["situacao"] = "FALTA" if required else "SE_HOUVER"
                 elif bad:
                     row["situacao"] = "CONFERIR"
-                    row["nota"] = "Linha sem " + ("as duas datas" if key == "tempo.certidoes" else "valor") + ": " + "; ".join(bad[:3])
+                    row["nota"] = "Linha sem " + ("as duas datas" if key == "tempo.certidoes" else "órgão, matrícula e cargo" if key == "acumulacao.vinculos" else "valor") + ": " + "; ".join(bad[:3])
                 else:
                     row["situacao"] = "CONSTA"
             else:
@@ -358,8 +360,6 @@ def pendencias(job: ReadingJob) -> dict:
                     aviso = aviso_forma_admissao(job.institution, (sel.get("vinculo.admissao") or {}).get("valor"))
                     if aviso:
                         row.update(situacao="CONFERIR", nota=aviso)
-                if key == "acumulacao" and val == "SIM":
-                    row.update(situacao="CONFERIR", nota="Acumula: informe no FATIMA órgão, matrícula, município e cargo do outro vínculo.")
             if row["situacao"] in ("FALTA", "SE_HOUVER") and not row["nota"]:
                 row["nota"] = ajuda.get("onde", "")
             items.append(row)
@@ -382,6 +382,10 @@ def pendencias(job: ReadingJob) -> dict:
     for name, label, deps, required in FILE_INFO:
         missing = [next(i["rotulo"] for i in every if i["chave"] == d) for d in deps
                    if status_of.get(d) in ("FALTA", "SE_HOUVER")]
+        if name == "Acumula.txt" and "acumulacao.vinculos" not in status_of:
+            files.append({"arquivo": name, "rotulo": label, "situacao": "NAO_SE_APLICA", "falta": [],
+                          "texto": "Só quando o servidor acumula outro cargo, emprego ou proventos."})
+            continue
         if name == "TempServAntes.txt" and status_of.get("tempo.certidoes") == "SE_HOUVER":
             files.append({"arquivo": name, "rotulo": label, "situacao": "NAO_SE_APLICA", "falta": [],
                           "texto": "Só se houver certidão (CTC) ou averbação de tempo anterior."})
