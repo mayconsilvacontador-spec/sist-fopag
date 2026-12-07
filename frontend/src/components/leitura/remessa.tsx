@@ -6,6 +6,7 @@
  * Salários: linhas da ficha financeira viram a grade ano × mês do passo 4 e o SalContr.txt do "Importar Arquivos".
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { maskByType, maskMonth } from "@/lib/mask";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { toast } from "sonner";
@@ -20,29 +21,29 @@ import { api, download, fetcher } from "@/lib/api";
 import { formatCurrency } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-type Origem = { arquivo: string; arquivo_nome: string; pagina: number; linha: number; caixa: number[] | null; trecho: string; por?: string; digitado?: boolean; selecionado?: boolean };
-type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean; opcoes?: string[] | null; sugestao?: string | null; aviso?: string | null; ajuda?: Ajuda | null;
+export type Origem = { arquivo: string; arquivo_nome: string; pagina: number; linha: number; caixa: number[] | null; trecho: string; por?: string; digitado?: boolean; selecionado?: boolean };
+export type Item = { chave: string; rotulo: string; tipo: string; busca: string; obrigatorio: boolean; preenchido: boolean; opcoes?: string[] | null; sugestao?: string | null; aviso?: string | null; ajuda?: Ajuda | null;
   dado: null | (Origem & { valor?: string; texto?: string }) | (Origem & { valores: string[] })[] };
-type Ajuda = { o_que: string; por_que: string; onde: string; documentos: string[] };
-type Passo = { numero: number; titulo: string; itens: Item[]; feitos: number; total: number; completo: boolean };
+export type Ajuda = { o_que: string; por_que: string; onde: string; documentos: string[] };
+export type Passo = { numero: number; titulo: string; itens: Item[]; feitos: number; total: number; completo: boolean };
 type Celula = { competencia: string; valor: string | null; fontes: (Origem & { valor: string; lido: string; modo: string })[]; repetido: boolean; soma?: boolean; fora_do_padrao?: boolean } | null;
-type Grade = { anos: { ano: number; meses: Celula[] }[]; meses: number; total: string; media_simples: string; alertas: { tipo: string; texto: string }[] };
+export type Grade = { anos: { ano: number; meses: Celula[] }[]; meses: number; total: string; media_simples: string; alertas: { tipo: string; texto: string }[] };
 type Nivel = "BOA" | "MEDIA" | "RUIM";
 type Qualidade = { nivel: Nivel | null; nivel_display?: string; risco?: string; paginas?: number; boas?: number; medias?: number; ruins?: number;
   arquivos: { arquivo: string; nome: string; nivel: Nivel; nivel_display: string; confianca: number; paginas: number; boas: number; medias: number; ruins: number; paginas_ruins: number[] }[] };
 type Arquivo = { id: string; nome: string; paginas: number; documentos: { tipo: string; nome: string; de: number; ate: number }[] };
 type Nav = { arquivos: Arquivo[]; onView: (v: Ver) => void };
-type Checklist = { arquivos?: Arquivo[]; passos: Passo[]; obrigatorios: number; preenchidos: number; indice: { arquivos: number; paginas: number; sem_indice: string[]; sem_indice_ids: string[] }; salarios: Grade; qualidade: Qualidade; concluida: { em: string; por: string } | null };
+export type Checklist = { arquivos?: Arquivo[]; passos: Passo[]; obrigatorios: number; preenchidos: number; indice: { arquivos: number; paginas: number; sem_indice: string[]; sem_indice_ids: string[] }; salarios: Grade; qualidade: Qualidade; concluida: { em: string; por: string } | null };
 type Valor = { valor: string; texto: string; caixa: number[] };
 type Hit = { arquivo: string; arquivo_nome: string; pagina: number; documento: string; tipo_documento: string; linha: number; trecho: string; seguinte: string;
   caixa: number[]; valores: Valor[]; ocr: boolean; numeros: string[]; preferido: boolean; legibilidade?: Nivel };
 type Busca = { busca: string; total: number; resultados: Hit[] };
 type Linha = { meses: { competencia: string; valor: string }[]; avisos: string[] };
-type Ver = { arquivo: string; pagina: number; caixa?: number[]; titulo: string };
+export type Ver = { arquivo: string; pagina: number; caixa?: number[]; titulo: string };
 
-const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
-const br = (iso?: string) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.split("-").reverse().join("/") : iso && /^\d{4}-\d{2}$/.test(iso) ? `${iso.slice(5)}/${iso.slice(0, 4)}` : iso ?? "");
-const showValue = (tipo: string, v?: string) => (tipo === "dinheiro" ? formatCurrency(v) : tipo === "cpf" && v ? v.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3-$4") : br(v));
+export const MESES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+export const br = (iso?: string) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.split("-").reverse().join("/") : iso && /^\d{4}-\d{2}$/.test(iso) ? `${iso.slice(5)}/${iso.slice(0, 4)}` : iso ?? "");
+export const showValue = (tipo: string, v?: string) => (tipo === "dinheiro" ? formatCurrency(v) : tipo === "cpf" && v ? v.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, "$1.$2.$3-$4") : br(v));
 
 function highlight(text: string, q: string) {
   const terms = q.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().split(/\s+/).filter((t) => t.length >= 2);
@@ -93,6 +94,7 @@ export function RemessaTce({ jobId, onReread }: { jobId: string; onReread?: () =
             <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full transition-all", pct === 100 ? "bg-success" : "bg-primary")} style={{ width: `${pct}%` }} /></div>
             <span className="whitespace-nowrap text-xs font-medium tabular-nums">{data.preenchidos} de {data.obrigatorios}</span>
           </div>
+          <MissingReportButton base={base} />
           {data.concluida
             ? <Button size="sm" variant="outline" onClick={() => setClosing("reabrir")}><RefreshCw /> Reabrir a remessa</Button>
             : <Button size="sm" onClick={() => setClosing("concluir")}><CheckCircle2 /> Concluir remessa</Button>}
@@ -150,6 +152,17 @@ export function RemessaTce({ jobId, onReread }: { jobId: string; onReread?: () =
   );
 }
 
+/** Relatório do que falta para gerar os arquivos da remessa (PDF). */
+export function MissingReportButton({ base, variant = "outline" }: { base: string; variant?: "outline" | "default" }) {
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await download(`${base}/pendencias?formato=pdf`, "Relatorio_do_que_falta.pdf"); } catch (e) { toast.error((e as Error).message); } finally { setBusy(false); }
+  };
+  return <Button size="sm" variant={variant} disabled={busy} onClick={go} title="PDF com cada dado da remessa: consta, falta, conferir ou só se houver — e onde achar o que falta">
+    {busy ? <Loader2 className="animate-spin" /> : <FileText />} Relatório do que falta (PDF)</Button>;
+}
+
 function Checklist({ data, current, onPick }: { data: Checklist; current: string; onPick: (i: Item) => void }) {
   return (
     <Card className="h-fit space-y-3 p-3 text-xs xl:sticky xl:top-28">
@@ -189,7 +202,7 @@ function originOf(d: Item["dado"]): string {
   return o.arquivo_nome ? `${o.arquivo_nome} · pág. ${o.pagina}${o.selecionado ? " (área selecionada na página)" : ""}${Array.isArray(d) && d.length > 1 ? ` (e mais ${d.length - 1})` : ""}` : "";
 }
 
-function HelpLines({ ajuda }: { ajuda: Ajuda }) {
+export function HelpLines({ ajuda }: { ajuda: Ajuda }) {
   return (
     <dl className="space-y-1.5">
       <div><dt className="font-semibold text-foreground">O que é</dt><dd>{ajuda.o_que}</dd></div>
@@ -219,7 +232,7 @@ function HelpPop({ id, item }: { id: string; item: Item }) {
 }
 
 /** A mesma explicação fixa no quadro da busca do item escolhido (também serve em tela de toque). */
-function HelpBox({ ajuda }: { ajuda: Ajuda }) {
+export function HelpBox({ ajuda }: { ajuda: Ajuda }) {
   return (
     <details className="rounded-md border border-primary/20 bg-primary-soft/40 p-2 text-muted-foreground" open>
       <summary className="flex cursor-pointer select-none items-center gap-1 font-medium text-primary"><HelpCircle className="h-3.5 w-3.5" /> O que é, por que e onde achar</summary>
@@ -255,7 +268,8 @@ function TypeIn({ item, base, ver, onChanged }: { item: Item; base: string; ver:
         <Select value={v} onChange={(e) => setV(e.target.value)} className="h-8 w-40"><option value="">Selecione</option>
           <option value="SIM">{item.chave === "acumulacao" ? "Acumula" : "Sim"}</option><option value="NAO">{item.chave === "acumulacao" ? "Não acumula" : "Não"}</option></Select>
       ) : (
-        <Input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && v && save()} placeholder={PLACEHOLDER[item.tipo] ?? ""} className="h-8 min-w-0 flex-1" aria-label={`Digitar ${item.rotulo}`} />
+        <Input value={v} onChange={(e) => setV(maskByType(item.tipo, e.target.value))} onKeyDown={(e) => e.key === "Enter" && v && save()} placeholder={PLACEHOLDER[item.tipo] ?? ""}
+          inputMode={item.tipo === "data" || item.tipo === "competencia" ? "numeric" : undefined} className="h-8 min-w-0 flex-1" aria-label={`Digitar ${item.rotulo}`} />
       )}
       <Button size="sm" variant="outline" disabled={!v || busy} onClick={save}>{busy ? <Loader2 className="animate-spin" /> : null} Gravar</Button>
       {ver && <span className="text-2xs text-muted-foreground">origem: {ver.titulo} pág. {ver.pagina}</span>}
@@ -379,8 +393,8 @@ function SalaryHits({ res, loading, q, base, onView, onChanged }: { res?: Busca;
 
 type Auto = { meses_incluidos: number; avisos: string[]; paginas: { arquivo: string; pagina: number; situacao: string }[]; matricula_sugerida: string; processo_sugerido: string };
 
-export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sugestao }: { grade: Grade; base: string; onView: (v: Ver) => void; onChanged: () => void;
-  simple?: boolean; sugestao?: { matricula: string; processo: string } }) {
+export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sugestao, typing = false, readOnly = false }: { grade: Grade; base: string; onView: (v: Ver) => void; onChanged: () => void;
+  simple?: boolean; sugestao?: { matricula: string; processo: string }; typing?: boolean; readOnly?: boolean }) {
   const { data: organs } = useSWR<{ results: { id: string; name: string; sigfis_code: string }[] }>("organs?page_size=200", fetcher);
   const [orgao, setOrgao] = useState("");
   const [matricula, setMatricula] = useState(sugestao?.matricula ?? "");
@@ -407,9 +421,10 @@ export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sug
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">Grade do passo 4 do FATIMA — {grade.meses} mês(es) · média simples {formatCurrency(grade.media_simples)}</span>
         <div className="flex flex-wrap items-end gap-2">
+          {typing ? <SalarySheet base={base} onChanged={onChanged} readOnly={readOnly} /> : (
           <Button size="sm" variant={grade.meses ? "outline" : "default"} disabled={busy} onClick={() => montar(!!grade.meses)}
             title="Lê todas as páginas das fichas: linhas de base de contribuição ou, sem elas, de desconto previdenciário (÷ alíquota da época)">
-            {busy ? <Loader2 className="animate-spin" /> : <Wand2 />} {grade.meses ? "Ler de novo todas as fichas" : "Montar automaticamente com as fichas"}</Button>
+            {busy ? <Loader2 className="animate-spin" /> : <Wand2 />} {grade.meses ? "Ler de novo todas as fichas" : "Montar automaticamente com as fichas"}</Button>)}
           {simple && <FormField label="Matrícula"><Input className="h-8 w-28" value={matricula} onChange={(e) => setMatricula(e.target.value)} /></FormField>}
           {simple && <FormField label="Nº do processo na origem"><Input className="h-8 w-36" value={processo} onChange={(e) => setProcesso(e.target.value)} /></FormField>}
           <FormField label="Órgão (SIGFIS)">
@@ -429,7 +444,7 @@ export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sug
             {auto.avisos.map((a, i) => <li key={`a${i}`} className="text-warning">{a}</li>)}
           </ul>
         </details>)}
-      <MonthTyping base={base} comp={editComp} onDone={() => { setEditComp(""); onChanged(); }} />
+      {!readOnly && <MonthTyping base={base} comp={editComp} onDone={() => { setEditComp(""); onChanged(); }} />}
       {grade.alertas.map((a, i) => <div key={i} className={cn("rounded px-2 py-1", a.tipo === "padrao" ? "bg-warning-soft text-warning" : "bg-muted")}>{a.texto}</div>)}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-2xs tabular-nums">
@@ -450,7 +465,9 @@ export function SalaryGrid({ grade, base, onView, onChanged, simple = false, sug
                       </span>) : <button type="button" className="text-muted-foreground hover:text-primary" title="Digitar este mês" onClick={() => setEditComp(`${String(i + 1).padStart(2, "0")}/${a.ano}`)}>—</button>}
                   </td>))}
               </tr>))}
-            {!grade.anos.length && <tr><td colSpan={13} className="py-3 text-center text-muted-foreground">Busque na ficha financeira (ex.: “previdência”, “prev mun”) e marque as linhas.</td></tr>}
+            {!grade.anos.length && <tr><td colSpan={13} className="py-3 text-center text-muted-foreground">{typing
+              ? "Nenhum mês ainda. Baixe a planilha modelo (já vem com os meses esperados), preencha e importe — ou digite mês a mês acima."
+              : "Busque na ficha financeira (ex.: “previdência”, “prev mun”) e marque as linhas."}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -646,6 +663,35 @@ function PageView({ base, ver, pick, nav }: { base: string; ver: Ver | null; pic
 }
 
 /** Só o arquivo de Salários de Contribuição: envia as fichas financeiras, o sistema lê e monta a grade sozinho. */
+/** Planilha Excel de salários (modo digitação): modelo com os meses esperados → importação para a grade (tudo ou nada). */
+function SalarySheet({ base, onChanged, readOnly }: { base: string; onChanged: () => void; readOnly?: boolean }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async (f?: File) => {
+    if (!f) return;
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("arquivo", f);
+      const res = await fetch(`/api/backend/${base}/salarios/planilha`, { method: "POST", body: fd, credentials: "same-origin" });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.detail || "Falha ao importar a planilha.");
+      toast.success(`${body.importados} mês(es) importado(s) da planilha.`);
+      onChanged();
+    } catch (e) { toast.error((e as Error).message, { duration: 12000 }); } finally { setBusy(false); if (ref.current) ref.current.value = ""; }
+  };
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => download(`${base}/salarios/modelo`, "Planilha_de_salarios.xlsx").catch((e) => toast.error((e as Error).message))}
+        title="Planilha Excel com os meses esperados já listados (do ingresso, ou 07/1994, até o mês anterior à aposentadoria)"><Download /> Baixar planilha modelo</Button>
+      {!readOnly && <>
+        <input ref={ref} type="file" accept=".xlsx" className="hidden" onChange={(e) => send(e.target.files?.[0])} />
+        <Button size="sm" disabled={busy} onClick={() => ref.current?.click()}>{busy ? <Loader2 className="animate-spin" /> : <Upload />} Importar planilha</Button>
+      </>}
+    </>
+  );
+}
+
 export function SalaryOnlyUpload() {
   const router = useRouter();
   const ref = useRef<HTMLInputElement>(null);
@@ -763,7 +809,7 @@ function MonthTyping({ base, comp, onDone }: { base: string; comp: string; onDon
   return (
     <div className="flex flex-wrap items-end gap-2 rounded border border-dashed p-2">
       <span className="self-center text-muted-foreground">Digitar um mês:</span>
-      <FormField label="Mês/ano"><Input className="h-8 w-24" value={c} onChange={(e) => setC(e.target.value)} placeholder="mm/aaaa" /></FormField>
+      <FormField label="Mês/ano"><Input className="h-8 w-24" value={c} onChange={(e) => setC(maskMonth(e.target.value))} placeholder="mm/aaaa" inputMode="numeric" maxLength={7} /></FormField>
       <FormField label="Valor"><Input className="h-8 w-28" value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && c && save()} placeholder="1.234,56" /></FormField>
       <FormField label="O valor é">
         <Select className="h-8" value={modo} onChange={(e) => setModo(e.target.value)}><option value="BASE">a base de contribuição</option><option value="DESCONTO">o desconto (÷ alíquota)</option></Select>
@@ -779,7 +825,7 @@ const FILE_LABEL: Record<string, string> = { "SalContr.txt": "Salário Contribui
   "Provento.txt": "Proventos", "TempServAntes.txt": "Tempo Serviço Contribuição" };
 
 /** Gerar os arquivos do "Importar Arquivos" do FATIMA (ZIP) + o resumo do passo 1, que é digitado no FATIMA. */
-function ExportCard({ base, pronto }: { base: string; pronto: boolean }) {
+export function ExportCard({ base, pronto }: { base: string; pronto: boolean }) {
   const { data: organs } = useSWR<{ results: { id: string; name: string; sigfis_code: string }[] }>("organs?page_size=200", fetcher);
   const [orgao, setOrgao] = useState("");
   const [matricula, setMatricula] = useState("");
@@ -933,7 +979,7 @@ function QualityMeter({ q, onView }: { q: Qualidade; onView: (v: Ver) => void })
 
 
 /** Concluir (fecha a remessa; os dados já estão gravados) ou reabrir (com motivo). */
-function CloseDialog({ base, mode, faltam, onClose, onDone }: { base: string; mode: "concluir" | "reabrir"; faltam: number;
+export function CloseDialog({ base, mode, faltam, onClose, onDone }: { base: string; mode: "concluir" | "reabrir"; faltam: number;
   onClose: () => void; onDone: (m: "concluir" | "reabrir") => void }) {
   const [motivo, setMotivo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -979,7 +1025,7 @@ const NATUREZA: Record<string, string> = { "01": "INSS iniciativa privada", "02"
 
 /** Planilha de proventos pela legislação: média (80% maiores antes da reforma, 100% depois) e a forma de cálculo da
  * fundamentação escolhida. "Usar na remessa" leva média, valor e parcela única (portaria fechada). */
-function PlanilhaCard({ base, fundamentacoes, escolhida, onApplied }: { base: string; fundamentacoes: string[]; escolhida: string; onApplied: () => void }) {
+export function PlanilhaCard({ base, fundamentacoes, escolhida, onApplied }: { base: string; fundamentacoes: string[]; escolhida: string; onApplied: () => void }) {
   const [fund, setFund] = useState(escolhida);
   const [r, setR] = useState<Planilha | null>(null);
   const [busy, setBusy] = useState(false);

@@ -11,8 +11,8 @@ import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { toast } from "sonner";
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Download, Eye, FileText, Loader2, Plus, Save, ShieldCheck,
-  Trash2, XCircle,
+  AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, Download, Eye, FileSearch, FileText, Keyboard, Loader2, Pencil, Plus, Save, ShieldCheck,
+  Trash2, Upload, XCircle,
 } from "lucide-react";
 
 import { CompleteForm, LastPay, SalaryImport, type Info } from "@/components/concessao/del260-card";
@@ -706,59 +706,171 @@ function DeleteDialog({ alvo, onClose, onDone }: { alvo: Excluir; onClose: () =>
 }
 
 type JobRow = { id: string; title: string; status: string; status_display: string; person_name: string; concession: string | null; created_at: string; archived?: boolean;
-  remessa_concluida_em?: string | null };
+  remessa_concluida_em?: string | null; mode?: "LEITOR" | "DIGITACAO"; preenchimento?: { obrigatorios: number; preenchidos: number; pct: number };
+  arquivos_gerados_em?: string | null; servidor?: string; processo_numero?: string };
 
-/** Página principal da Deliberação 260: enviar o PDF de um processo novo e a lista de todos os processos. */
+const dia = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) : "");
+const TINT = { pdf: "border-info-border bg-info-soft text-info", dig: "border-primary/20 bg-primary-soft text-primary" };
+
+/** Página principal da Deliberação 260: escolher como montar a remessa (PDF ou digitação) e a lista das remessas criadas. */
 export function Del260List() {
   const router = useRouter();
   const { can } = useSession();
   const conc = useSWR<{ results: (Concession & { stage: string; validity_date: string | null })[] }>("concessoes?kind=APOSENTADORIA&page_size=100", fetcher);
   const jobs = useSWR<{ results: JobRow[] }>("leitura/leituras?page_size=50", fetcher);
+  const forma = useSWR<{ forma: "AMBOS" | "DIGITACAO" | "LEITOR" }>("leitura/leituras/forma-trabalho", fetcher).data?.forma;
   const done = (conc.data?.results ?? []).filter((c) => ["IMPLANTADO", "REGISTRADO", "PUBLICADO", "ATO_EMITIDO"].includes(c.stage));
   const reading = (jobs.data?.results ?? []).filter((j) => !j.concession && !j.archived && j.status !== "DESCARTADO")
-    .sort((a, b) => Number(!!a.remessa_concluida_em) - Number(!!b.remessa_concluida_em));  // pendentes primeiro
+    .sort((a, b) => Number(!!a.remessa_concluida_em) - Number(!!b.remessa_concluida_em));  // em andamento primeiro
   const [alvo, setAlvo] = useState<Excluir | null>(null);
+  const canNew = can("concessao.leitura", "incluir");
   const canJob = can("concessao.leitura", "editar");
   const canProc = can("concessao.implantacao", "aprovar");
-  const fase = (j: JobRow) => (j.remessa_concluida_em ? `Remessa concluída em ${new Date(j.remessa_concluida_em).toLocaleDateString("pt-BR")}`
-    : j.status === "LENDO" ? "Lendo os documentos" : "Remessa em montagem");
+  const salariosOnly = (j: JobRow) => j.title.startsWith("Salários de contribuição");
+  const situacao = (j: JobRow): [string, "success" | "info" | "warning"] => (j.remessa_concluida_em ? ["Concluída", "success"]
+    : j.status === "LENDO" ? ["Lendo documentos", "info"] : j.arquivos_gerados_em ? ["Arquivos gerados", "success"] : ["Em andamento", "warning"]);
+  const href = (j: JobRow) => (j.mode === "DIGITACAO" ? `/deliberacao260/digitacao/${j.id}`
+    : salariosOnly(j) ? `/deliberacao260/salarios/${j.id}` : `/deliberacao260/leitura/${j.id}`);
   return (
     <>
-      <PageHeader title="Deliberação 260 (TCE-RJ)" description="Aposentadorias para o TCE-RJ: envie o PDF do processo (Passo 0 — leitura), confira passo a passo com as críticas do manual FATIMA e gere os arquivos do SIGFIS."
+      <PageHeader title="Deliberação 260 (TCE-RJ)" description="Remessas de aposentadoria para o TCE-RJ, no padrão do FATIMA."
         breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)" }, { label: "Processos" }]} />
       {can("concessao.rpps_config") && <RppsReadyBanner />}
-      <div className="grid gap-4 xl:grid-cols-12">
-        <div className="xl:col-span-3">
-          {can("concessao.leitura", "incluir") && <div className="mb-3"><SalaryOnlyUpload /></div>}
-          {can("concessao.leitura", "incluir") && <NewJob onCreated={(jid) => router.push(`/deliberacao260/leitura/${jid}`)} />}
-          <p className="mt-2 px-1 text-2xs text-muted-foreground">Envie o processo inteiro (um PDF ou vários). A leitura vira o Passo 0 e, implantada a aposentadoria, seguem os passos 1 a 10.</p>
-        </div>
-        <Card className="xl:col-span-9">
-          <Table>
-            <TableHeader><TableRow><TableHead>Processo</TableHead><TableHead>Servidor</TableHead><TableHead>Situação</TableHead><TableHead className="w-44" /></TableRow></TableHeader>
-            <TableBody>
-              {(!conc.data || !jobs.data) && <TableRow><TableCell colSpan={4}><Loader2 className="animate-spin" /></TableCell></TableRow>}
-              {reading.map((j) => (
-                <TableRow key={j.id}><TableCell>{j.title}</TableCell><TableCell>{j.person_name || "—"}</TableCell>
-                  <TableCell><Badge variant={j.remessa_concluida_em ? "success" : j.status === "LENDO" ? "info" : "warning"}>{fase(j)}</Badge></TableCell>
+      {canNew && forma && (
+        <Card className="mb-4"><CardContent className="space-y-3 p-4">
+          <div>
+            <h2 className="text-base font-semibold">Nova remessa</h2>
+            <p className="text-sm text-muted-foreground">Como você quer montar a remessa deste servidor?</p>
+          </div>
+          <div className={cn("grid gap-3", forma === "AMBOS" && "md:grid-cols-2")}>
+            {forma !== "DIGITACAO" && (
+              <ChoiceCard icon={<FileSearch className="h-5 w-5" />} title="Tenho o processo em PDF"
+                text="O sistema lê os documentos e mostra cada dado com a página de onde saiu. Você confere, marca na página ou digita o que faltar."
+                hint="Indicado para processo digitalizado" action={<><Upload /> Enviar PDF</>} onClick={() => router.push("/deliberacao260/nova/pdf")} />)}
+            {forma !== "LEITOR" && (
+              <ChoiceCard icon={<Keyboard className="h-5 w-5" />} title="Vou digitar os dados"
+                text="Formulário passo a passo, na ordem do FATIMA, com explicação em cada campo. Salários pela planilha da folha."
+                hint="Indicado quando os dados estão no sistema do RPPS" action={<><Pencil /> Começar digitação</>} onClick={() => router.push("/deliberacao260/nova/digitacao")} />)}
+          </div>
+        </CardContent></Card>)}
+      <Card>
+        <div className="px-4 pt-4 text-base font-semibold">Remessas criadas</div>
+        <Table>
+          <TableHeader><TableRow><TableHead>Servidor / processo</TableHead><TableHead>Origem dos dados</TableHead><TableHead>Situação</TableHead>
+            <TableHead className="w-32">Preenchido</TableHead><TableHead className="w-36" /></TableRow></TableHeader>
+          <TableBody>
+            {(!conc.data || !jobs.data) && <TableRow><TableCell colSpan={5}><Loader2 className="animate-spin" /></TableCell></TableRow>}
+            {reading.map((j) => {
+              const [sit, tone] = situacao(j);
+              const p = j.preenchimento;
+              return (
+                <TableRow key={j.id}>
+                  <TableCell><div className="font-medium">{j.servidor || j.person_name || j.title}</div>
+                    <div className="text-2xs text-muted-foreground">{[j.processo_numero && `Proc. ${j.processo_numero}`, (j.servidor || j.person_name) && j.title !== j.servidor ? j.title : "",
+                      `criada ${dia(j.created_at)}`].filter(Boolean).join(" · ")}</div></TableCell>
+                  <TableCell>{j.mode === "DIGITACAO"
+                    ? <span className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs", TINT.dig)}><Keyboard className="h-3.5 w-3.5" /> Digitada</span>
+                    : <span className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs", TINT.pdf)}><FileSearch className="h-3.5 w-3.5" /> Importada (PDF){salariosOnly(j) ? " — só salários" : ""}</span>}</TableCell>
+                  <TableCell><Badge variant={tone}>{sit}</Badge>
+                    {j.arquivos_gerados_em && !j.remessa_concluida_em && <div className="text-2xs text-muted-foreground">em {dia(j.arquivos_gerados_em)}</div>}</TableCell>
+                  <TableCell>{p && !salariosOnly(j) && j.status !== "LENDO" ? (
+                    <div className="flex items-center gap-1.5" title={`${p.preenchidos} de ${p.obrigatorios} dados obrigatórios`}>
+                      <div className="h-1.5 w-14 overflow-hidden rounded-full bg-muted"><div className={cn("h-full rounded-full", p.pct === 100 ? "bg-success" : "bg-primary")} style={{ width: `${p.pct}%` }} /></div>
+                      <span className="text-2xs tabular-nums text-muted-foreground">{p.pct}%</span>
+                    </div>) : <span className="text-muted-foreground">—</span>}</TableCell>
                   <TableCell className="text-right"><div className="flex justify-end gap-1.5">
-                    <Button size="sm" variant="outline" asChild><Link href={j.title.startsWith("Salários de contribuição") ? `/deliberacao260/salarios/${j.id}` : `/deliberacao260/leitura/${j.id}`}>Abrir</Link></Button>
-                    {canJob && <Button size="sm" variant="ghost" title="Excluir" onClick={() => setAlvo({ tipo: "leitura", id: j.id, nome: j.title })}><Trash2 className="text-destructive" /></Button>}
-                  </div></TableCell></TableRow>))}
-              {done.map((c) => (
-                <TableRow key={c.id}><TableCell>{c.process_code}</TableCell><TableCell>{c.person_name}</TableCell>
-                  <TableCell><Badge variant="success">Passos 1–10 · {c.stage_display}</Badge></TableCell>
-                  <TableCell className="text-right"><div className="flex justify-end gap-1.5">
-                    <Button size="sm" asChild><Link href={`/deliberacao260/${c.id}`}>Abrir</Link></Button>
-                    {canProc && <Button size="sm" variant="ghost" title="Excluir" onClick={() => setAlvo({ tipo: "processo", id: c.id, nome: c.process_code })}><Trash2 className="text-destructive" /></Button>}
-                  </div></TableCell></TableRow>))}
-              {conc.data && jobs.data && reading.length + done.length === 0 && (
-                <TableRow><TableCell colSpan={4} className="text-muted-foreground">Nenhum processo ainda. Envie o PDF do processo ao lado.</TableCell></TableRow>)}
-            </TableBody>
-          </Table>
-        </Card>
-      </div>
+                    <Button size="sm" variant="outline" asChild><Link href={href(j)}>Abrir</Link></Button>
+                    {canJob && <Button size="sm" variant="ghost" title="Excluir" aria-label={`Excluir ${j.title}`} onClick={() => setAlvo({ tipo: "leitura", id: j.id, nome: j.title })}><Trash2 className="text-destructive" /></Button>}
+                  </div></TableCell>
+                </TableRow>);
+            })}
+            {done.map((c) => (
+              <TableRow key={c.id}>
+                <TableCell><div className="font-medium">{c.person_name}</div><div className="text-2xs text-muted-foreground">Proc. {c.process_code}</div></TableCell>
+                <TableCell><span className={cn("inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs", TINT.pdf)}><FileSearch className="h-3.5 w-3.5" /> Importada (PDF) — implantada</span></TableCell>
+                <TableCell><Badge variant="success">Passos 1–10 · {c.stage_display}</Badge></TableCell>
+                <TableCell><span className="text-muted-foreground">—</span></TableCell>
+                <TableCell className="text-right"><div className="flex justify-end gap-1.5">
+                  <Button size="sm" variant="outline" asChild><Link href={`/deliberacao260/${c.id}`}>Abrir</Link></Button>
+                  {canProc && <Button size="sm" variant="ghost" title="Excluir" aria-label={`Excluir ${c.process_code}`} onClick={() => setAlvo({ tipo: "processo", id: c.id, nome: c.process_code })}><Trash2 className="text-destructive" /></Button>}
+                </div></TableCell>
+              </TableRow>))}
+            {conc.data && jobs.data && reading.length + done.length === 0 && (
+              <TableRow><TableCell colSpan={5} className="text-muted-foreground">Nenhuma remessa ainda. Escolha acima como montar a primeira.</TableCell></TableRow>)}
+          </TableBody>
+        </Table>
+      </Card>
       {alvo && <DeleteDialog alvo={alvo} onClose={() => setAlvo(null)} onDone={() => { conc.mutate(); jobs.mutate(); }} />}
+    </>
+  );
+}
+
+function ChoiceCard({ icon, title, text, hint, action, onClick }: { icon: React.ReactNode; title: string; text: string; hint: string; action: React.ReactNode; onClick: () => void }) {
+  return (
+    <div className="flex flex-col rounded-lg border p-4">
+      <div className="flex items-center gap-2 font-semibold"><span className="text-primary">{icon}</span>{title}</div>
+      <p className="mt-1.5 text-sm text-muted-foreground">{text}</p>
+      <p className="mb-3 mt-1 text-2xs text-muted-foreground">{hint}</p>
+      <Button variant="outline" className="mt-auto w-fit" onClick={onClick}>{action}</Button>
+    </div>
+  );
+}
+
+/** Nova remessa com o processo em PDF: identificação e envio dos arquivos (depois abre a leitura). */
+export function NewPdfRemessa() {
+  const router = useRouter();
+  return (
+    <>
+      <PageHeader title="Nova remessa — processo em PDF" description="Envie o processo inteiro (um PDF ou vários). O sistema lê as páginas e abre o checklist do FATIMA para você conferir."
+        breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)", href: "/deliberacao260" }, { label: "Nova remessa (PDF)" }]} />
+      <div className="grid max-w-4xl gap-4 md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <NewJob onCreated={(jid) => router.push(`/deliberacao260/leitura/${jid}`)} />
+        <div className="space-y-3">
+          <Card><CardContent className="space-y-1.5 p-4 text-xs text-muted-foreground">
+            <div className="text-sm font-semibold text-foreground">Como funciona</div>
+            <p>1. Dê uma descrição (nome do servidor ou nº do processo) e escolha os PDFs.</p>
+            <p>2. O sistema lê cada página — digitalizadas levam alguns segundos.</p>
+            <p>3. Abre o checklist: cada dado vem com a página de onde saiu. Confira, marque na página ou digite o que faltar.</p>
+          </CardContent></Card>
+          <SalaryOnlyUpload />
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Nova remessa por digitação: nome do servidor e nº do processo; cria e abre o passo 1. */
+export function NewTypedRemessa() {
+  const router = useRouter();
+  const [nome, setNome] = useState("");
+  const [proc, setProc] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ok = nome.trim().length >= 3;
+  const go = async () => {
+    if (!ok) { toast.error("Informe o nome do servidor."); return; }
+    setBusy(true);
+    try {
+      const r = await api<{ id: string }>("leitura/leituras", { method: "POST", body: { forma: "DIGITACAO", titulo: nome.trim() } });
+      const base = `leitura/leituras/${r.id}`;
+      await api(`${base}/digitar`, { method: "POST", body: { item: "servidor.nome", valor: nome.trim() } });
+      if (proc.trim()) await api(`${base}/digitar`, { method: "POST", body: { item: "processo.numero", valor: proc.trim() } });
+      router.push(`/deliberacao260/digitacao/${r.id}`);
+    } catch (e) { toast.error((e as Error).message); setBusy(false); }
+  };
+  return (
+    <>
+      <PageHeader title="Nova remessa — digitação" description="Sem o processo em PDF: os dados são digitados num formulário passo a passo, na ordem do FATIMA, com explicação em cada campo."
+        breadcrumb={[{ label: "Deliberação 260 (TCE-RJ)", href: "/deliberacao260" }, { label: "Nova remessa (digitação)" }]} />
+      <Card className="max-w-xl"><CardContent className="space-y-3 p-4">
+        <FormField label="Nome do servidor" htmlFor="nova-nome" required><Input id="nova-nome" autoFocus value={nome} onChange={(e) => setNome(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && go()} placeholder="Nome completo, como na portaria" /></FormField>
+        <FormField label="Nº do processo na origem" htmlFor="nova-proc" hint="Igual ao cadastrado no FATIMA. Pode ser informado depois.">
+          <Input id="nova-proc" value={proc} onChange={(e) => setProc(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} placeholder="158/2025" /></FormField>
+        <div className="flex justify-between gap-2">
+          <Button variant="outline" asChild><Link href="/deliberacao260"><ArrowLeft /> Voltar</Link></Button>
+          <Button disabled={busy} onClick={go}>{busy ? <Loader2 className="animate-spin" /> : <Pencil />} Começar digitação</Button>
+        </div>
+      </CardContent></Card>
     </>
   );
 }

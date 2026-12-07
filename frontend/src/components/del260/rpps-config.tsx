@@ -37,6 +37,7 @@ const HELP: Record<string, string> = {
   ficha: "Nomes que o seu RPPS usa na ficha financeira para a BASE ou o DESCONTO previdenciário, além dos que o sistema já reconhece.",
   natureza: "Códigos da natureza do tempo de serviço no FATIMA para o tempo no próprio órgão, antes e depois do RPPS.",
   fatores: "Tabela mensal de atualização dos salários de contribuição (Ministério da Previdência). Arquivo CSV competencia;fator.",
+  forma: "Como a equipe deste RPPS monta a remessa: lendo o PDF do processo, digitando os dados num formulário passo a passo, ou as duas formas (escolhida em cada processo).",
   federais: "Teto do RGPS e salário mínimo de cada mês: limites da média. O sistema já tem as séries desde 07/1994.",
 };
 
@@ -184,6 +185,24 @@ function SectionForm({ s, edit, save, onChanged }: {
           <Input id="r-marco" type="date" className="max-w-xs" value={str("marco_concurso")} onChange={set("marco_concurso")} disabled={!edit} />
         </FormField>
         {saveBtn(() => ({ inicio_rpps: str("inicio_rpps"), reforma: sem ? "" : str("reforma"), sem_reforma: sem, marco_concurso: str("marco_concurso") }))}
+      </>
+    );
+  }
+  if (s.chave === "forma") {
+    const opts: [string, string, string][] = [
+      ["AMBOS", "Leitor de documentos e digitação", "Em cada processo a equipe escolhe: enviar o PDF para o sistema ler ou digitar os dados."],
+      ["DIGITACAO", "Só digitação", "O RPPS não tem os processos digitalizados: os dados são digitados num formulário passo a passo."],
+      ["LEITOR", "Só leitor de documentos", "Todo processo é enviado em PDF; o sistema lê e a equipe confere."]];
+    return (
+      <>
+        <div className="space-y-2" role="radiogroup" aria-label="Forma de trabalho">
+          {opts.map(([k, t, d]) => (
+            <label key={k} className={cn("flex cursor-pointer items-start gap-3 rounded-md border p-3", str("forma") === k && "border-primary bg-primary-soft/40")}>
+              <input type="radio" name="forma" className="mt-1" checked={str("forma") === k} disabled={!edit} onChange={() => setF((x) => ({ ...x, forma: k }))} />
+              <span><span className="block font-medium">{t}</span><span className="text-xs text-muted-foreground">{d}</span></span>
+            </label>))}
+        </div>
+        {saveBtn(() => ({ forma: str("forma") }))}
       </>
     );
   }

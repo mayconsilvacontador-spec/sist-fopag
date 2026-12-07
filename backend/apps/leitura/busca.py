@@ -1257,4 +1257,5 @@ def tce_zip(job: ReadingJob, organ_code: str, matricula: str = "", processo: str
                   "", "Gerar não é enviar: confira cada arquivo antes de importar.", "", "AVISOS:"] + [f"- {w}" for w in data["avisos"]]
         z.writestr("LEIA-ME.txt", "\r\n".join(readme).encode("latin-1", "replace"))
     log_event("EXPORT", module=MODULE, obj=job, object_repr=f"{job} — arquivos do FATIMA ({', '.join(data['arquivos'])})")
+    ReadingJob.objects.filter(pk=job.pk).update(arquivos_gerados_em=timezone.now())
     return buf.getvalue(), f"FATIMA_{re.sub(r'[^0-9A-Za-z]', '', str(data['matricula']))}.zip"

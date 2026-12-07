@@ -12,8 +12,9 @@ Tudo o que muda de um RPPS para outro e que a remessa ao TCE precisa saber, numa
 5. Ficha financeira ..... nomes das rubricas de BASE e de DESCONTO previdenciário usados por este RPPS
                           (`del260.termos_base` / `del260.termos_desconto`, um por linha), somados aos que o sistema já conhece.
 6. Natureza do tempo .... códigos do FATIMA para o tempo no órgão de origem (`del260.natureza_inss_origem` / `_rpps_origem`).
-7. Fatores de correção .. tabela mensal (CSV competencia;fator), usada na média.
-8. Tabelas federais ..... teto do RGPS e salário mínimo (limites mês a mês da média) — carregados pelo sistema.
+7. Forma de trabalho ... leitor de documentos e/ou digitação (`del260.forma_trabalho`, ver `digitacao.py`).
+8. Fatores de correção .. tabela mensal (CSV competencia;fator), usada na média.
+9. Tabelas federais ..... teto do RGPS e salário mínimo (limites mês a mês da média) — carregados pelo sistema.
 
 Configurações sem vigência própria (termos, legislação, natureza, início do RPPS) são gravadas como parâmetro com
 vigência a partir de hoje; nova gravação no mesmo dia atualiza a do dia (tudo fica na auditoria).
@@ -159,6 +160,12 @@ def status(inst) -> dict:
     secs.append({"chave": "federais", "titulo": "Teto do RGPS e salário mínimo", "ok": federal, "obrigatorio": True,
                  "falta": [] if federal else ["Séries do teto do RGPS e do salário mínimo"], "valores": {}})
 
+    from .digitacao import FORMAS, forma_trabalho
+
+    forma = forma_trabalho(inst)
+    secs.append({"chave": "forma", "titulo": "Forma de trabalho", "ok": True, "obrigatorio": False, "falta": [],
+                 "valores": {"forma": forma, "descricao": FORMAS[forma]}})
+
     required = [s for s in secs if s["obrigatorio"]]
     return {"instituicao": inst.short_name, "secoes": secs, "pronto": all(s["ok"] for s in required),
             "prontas": sum(1 for s in required if s["ok"]), "obrigatorias": len(required)}
@@ -273,6 +280,14 @@ def save(inst, section: str, data: dict, user=None) -> dict:
                 v = "\n".join(t.strip() for t in v.splitlines() if t.strip())[:2000]
             if v != str(_param(inst, TEXT_KEYS[k][0], "") or ""):
                 _set_static(inst, TEXT_KEYS[k][0], v, TEXT_KEYS[k][1], reason)
+    elif section == "forma":
+        from .digitacao import FORMAS, forma_trabalho
+
+        v = str(data.get("forma") or "").upper()
+        if v not in FORMAS:
+            raise BusinessRuleError("Escolha a forma de trabalho: leitor e digitação, só digitação ou só leitor.")
+        if v != forma_trabalho(inst):
+            _set_static(inst, "del260.forma_trabalho", v, "Forma de trabalho da remessa da Deliberação 260", reason)
     elif section == "federais":
         from apps.previdencia.management.commands.seed_rules import seed_rgps_ceiling
 

@@ -399,6 +399,20 @@ Documentação de referência: `README.md` (instalação), `docs/ARQUITETURA.md`
   "Limpar leituras" (`leituras/limpar/`, editar): em aberto → DESCARTADO e todas `archived=True` (fora da lista;
   `?arquivadas=1` = "Mostrar antigas"); nada é apagado.
 - EDIÇÃO "SIST Deliberação 260" (pedido do usuário: ferramenta separada para outros RPPS; guia `docs/EDICAO_DELIBERACAO260.md`): MESMO código, `SIST_EDICAO=DELIBERACAO260` no `backend/.env` (padrão COMPLETO) → `catalog.module_available` só libera `DEL260_MODULES` (remessa, leitura, alíquotas, configuração do RPPS, auditoria, administração); `auth/me` devolve `edicao` (menu "TCE 260", tela inicial = /deliberacao260). CONFIGURAÇÃO DO RPPS (`leitura/rpps.py`, tela `/deliberacao260/configuracao`, módulo `concessao.rpps_config`, endpoints `deliberacao260/rpps/` (+ `fatores/`, `novo/` só superusuário)): dados/SIGFIS, alíquotas (`components/arrecadacao/aliquotas-editor.tsx`), início do RPPS e reforma local (ou "sem reforma" = valor vazio), legislação local (sugestão no checklist), termos próprios das rubricas de BASE/DESCONTO da ficha (`del260.termos_*`, usados em `auto_salaries`), natureza do tempo (`del260.natureza_*_origem`), fatores e séries federais; parâmetro sem vigência própria = versão de hoje (mesmo dia atualiza). Aviso `RppsReadyBanner` na lista enquanto faltar parte obrigatória. Testes `tests/test_rpps_config_del260.py`.
+- DUAS FORMAS DE TRABALHO na remessa (pedido do Bruno/usuário, dez/2026; `leitura/digitacao.py`): `ReadingJob.mode` LEITOR (PDF lido,
+  busca) | DIGITACAO (sem PDF: `POST leituras/ {forma: DIGITACAO, titulo}` → tela `/deliberacao260/digitacao/[id]`,
+  `components/del260/digitacao.tsx`: 8 passos na ordem do FATIMA, campo a campo pelo `digitar/` com a ajuda ao lado, rubricas =
+  descrição + valor, CTC = origem/início/fim/dias, passo 8 "Conferir e gerar"). Os dois gravam em `selections` e geram os mesmos
+  arquivos. Configuração do RPPS › Forma de trabalho (`del260.forma_trabalho` AMBOS|DIGITACAO|LEITOR; recusa a forma não
+  permitida). PLANILHA DE SALÁRIOS da remessa (`salarios/modelo/` Excel com os meses esperados = ingresso ou 07/1994 até o mês
+  anterior à validade; `salarios/planilha/` importa COMPETENCIA/VALOR/TIPO BASE|DESCONTO, tudo ou nada). RELATÓRIO DO QUE FALTA
+  (`pendencias/`, `?formato=pdf`; botão nas duas telas): cada item Consta/Falta/Conferir/Só se houver + onde achar (`ajuda.py`),
+  meses de salário faltando, arquivos do FATIMA prontos ou não e configuração do RPPS incompleta; PDF com tabelas desenhadas
+  célula a célula (o HTML do PyMuPDF ignora largura de coluna). PÁGINA PRINCIPAL (`Del260List`, layout aprovado pelo usuário): só "Nova remessa" com dois
+  cartões ("Tenho o processo em PDF" → `/deliberacao260/nova/pdf`, que também tem o card "só salários"; "Vou digitar os dados" →
+  `/deliberacao260/nova/digitacao`, nome + nº do processo) e "Remessas criadas" (origem Importada (PDF)/Digitada, situação Lendo/Em
+  andamento/Arquivos gerados (`ReadingJob.arquivos_gerados_em`, gravado no download do ZIP)/Concluída, % preenchido = `fill_rate`). Testes
+  `tests/test_digitacao_del260.py`.
 - `reports` (relatórios): catálogo em `apps/reports/registry.py` (`@report(codigo, modulo, titulo, descricao, filtros)`
   → colunas/linhas/totais); definições em `definitions.py` (previdenciários, benefícios, folha, financeiros, gerenciais,
   estatísticos, eSocial) e nos apps (ex.: `provadevida/reports.py`). Tela genérica `components/reports/reports-page.tsx`

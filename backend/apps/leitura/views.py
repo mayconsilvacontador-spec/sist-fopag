@@ -76,13 +76,32 @@ class JobSerializer(serializers.ModelSerializer):
         model = ReadingJob
         fields = ["id", "title", "engine", "status", "status_display", "person", "person_name", "created_at",
                   "created_by_name", "applied_at", "andamento", "concession", "archived", "finalidade", "usa_folha",
-                  "remessa_concluida_em"]
+                  "remessa_concluida_em", "mode", "preenchimento",
+                  "arquivos_gerados_em", "servidor", "processo_numero"]
 
     finalidade = serializers.SerializerMethodField()
     usa_folha = serializers.BooleanField(source="institution.uses_benefit_payroll", read_only=True)
 
     def get_finalidade(self, o):
         return o.purpose or ("TCE_FOLHA" if o.institution.uses_benefit_payroll else "TCE")
+
+    preenchimento = serializers.SerializerMethodField()
+
+    servidor = serializers.SerializerMethodField()
+    processo_numero = serializers.SerializerMethodField()
+
+    def get_servidor(self, o):
+        v = (o.selections or {}).get("servidor.nome")
+        return (v.get("valor") if isinstance(v, dict) else "") or (o.person.name if o.person_id else "")
+
+    def get_processo_numero(self, o):
+        v = (o.selections or {}).get("processo.numero")
+        return v.get("valor", "") if isinstance(v, dict) else ""
+
+    def get_preenchimento(self, o):
+        from .digitacao import fill_rate
+
+        return fill_rate(o)
 
     def get_andamento(self, o):
         return services.progress(o)
@@ -102,7 +121,9 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
                           "linha_tabela": "visualizar", "salarios": "editar", "salarios_remover": "editar", "salcontr": "visualizar",
                           "salarios_automatico": "editar", "digitar": "editar", "regiao": "visualizar", "regiao_usar": "editar", "salario_mes": "editar", "arquivos_tce": "visualizar",
                           "concluir_remessa": "editar", "reabrir_remessa": "editar",
-                          "planilha_proventos": "visualizar", "planilha_aplicar": "editar"}
+                          "planilha_proventos": "visualizar", "planilha_aplicar": "editar",
+                          "pendencias": "visualizar", "salarios_planilha": "editar", "salarios_modelo": "visualizar",
+                          "forma_trabalho": "visualizar"}
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -111,6 +132,12 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         return qs
 
     def create(self, request, *args, **kwargs):
+        from . import digitacao
+
+        if str(request.data.get("forma") or "").upper() == "DIGITACAO":  # remessa sem PDF, preenchida num formulário
+            job = digitacao.create(self.get_institution(), request.data.get("titulo", ""), request.user)
+            return Response(JobSerializer(job).data, status=201)
+        digitacao.check_mode(self.get_institution(), "LEITOR")
         job = services.create_job(self.get_institution(), request.data.get("titulo", ""),
                                   request.FILES.getlist("arquivos"), request.user)
         return Response(JobSerializer(job).data, status=201)
@@ -256,6 +283,40 @@ class JobViewSet(InstitutionScopedMixin, mixins.ListModelMixin, mixins.RetrieveM
         from . import planilha
 
         return Response(planilha.apply(self.get_object(), request.data.get("fundamentacao", ""), request.user))
+
+    # ---------------------------------------------------------- digitação e relatório do que falta
+    @action(detail=False, methods=["get"], url_path="forma-trabalho")
+    def forma_trabalho(self, request):
+        from . import digitacao
+
+        f = digitacao.forma_trabalho(self.get_institution())
+        return Response({"forma": f, "descricao": digitacao.FORMAS[f]})
+
+    @action(detail=True, methods=["get"])
+    def pendencias(self, request, pk=None):
+        from . import digitacao
+
+        job = self.get_object()
+        if request.query_params.get("formato") == "pdf":
+            resp = HttpResponse(digitacao.pdf(job), content_type="application/pdf")
+            resp["Content-Disposition"] = 'attachment; filename="Relatorio_do_que_falta.pdf"'
+            return resp
+        return Response(digitacao.pendencias(job))
+
+    @action(detail=True, methods=["get"], url_path="salarios/modelo")
+    def salarios_modelo(self, request, pk=None):
+        from . import digitacao
+
+        resp = HttpResponse(digitacao.salary_template(self.get_object()),
+                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        resp["Content-Disposition"] = 'attachment; filename="Planilha_de_salarios.xlsx"'
+        return resp
+
+    @action(detail=True, methods=["post"], url_path="salarios/planilha")
+    def salarios_planilha(self, request, pk=None):
+        from . import digitacao
+
+        return Response(digitacao.import_salaries(self.get_object(), request.FILES.get("arquivo"), request.user))
 
     @action(detail=True, methods=["post"], url_path="concluir-remessa")
     def concluir_remessa(self, request, pk=None):

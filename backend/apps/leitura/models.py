@@ -58,6 +58,11 @@ class ReadingJob(InstitutionScopedModel):
     purpose = models.CharField("finalidade", max_length=10, blank=True,
                                choices=[("TCE_FOLHA", "Deliberação 260 + folha"), ("TCE", "Só Deliberação 260"),
                                         ("FOLHA", "Só folha")])
+    # FORMA DE TRABALHO: LEITOR = PDFs do processo lidos (busca, seleção na página); DIGITACAO = a equipe digita os dados
+    # num formulário passo a passo, sem PDF (o RPPS escolhe em Configuração do RPPS › Forma de trabalho)
+    arquivos_gerados_em = models.DateTimeField("arquivos do FATIMA gerados (último download) em", null=True, blank=True)
+    mode = models.CharField("forma de trabalho", max_length=10, default="LEITOR",
+                            choices=[("LEITOR", "Leitor de documentos"), ("DIGITACAO", "Digitação")])
 
     class Meta:
         db_table = "reading_jobs"

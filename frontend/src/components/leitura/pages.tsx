@@ -5,6 +5,7 @@
  * dados com a página de origem; a equipe confere ao lado do documento e aplica ao cadastro.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { maskDate } from "@/lib/mask";
 import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { toast } from "sonner";
@@ -352,8 +353,8 @@ function ManualForm({ item, job, onClose, onDone }: { item: Coverage["itens"][nu
         <FormField label={isDoc ? "Da página" : "Página"}><Input className="h-8 w-20 text-xs" inputMode="numeric" value={page} onChange={(e) => setPage(e.target.value.replace(/\D/g, ""))} /></FormField>
         {isDoc
           ? <FormField label="Até a página"><Input className="h-8 w-20 text-xs" inputMode="numeric" value={end} placeholder={page} onChange={(e) => setEnd(e.target.value.replace(/\D/g, ""))} /></FormField>
-          : <FormField label="Valor (como está no documento)"><Input className="h-8 w-64 text-xs" value={value} onChange={(e) => setValue(e.target.value)}
-              placeholder={item.chave?.includes("data") ? "dd/mm/aaaa" : ""} /></FormField>}
+          : <FormField label="Valor (como está no documento)"><Input className="h-8 w-64 text-xs" value={value} onChange={(e) => setValue(item.chave?.includes("data") ? maskDate(e.target.value) : e.target.value)}
+              placeholder={item.chave?.includes("data") ? "dd/mm/aaaa" : ""} inputMode={item.chave?.includes("data") ? "numeric" : undefined} /></FormField>}
         <Button size="sm" disabled={busy || !page || (!isDoc && !value.trim())} onClick={save}>{busy ? <Loader2 className="animate-spin" /> : <Check />} Gravar</Button>
         <Button size="sm" variant="ghost" onClick={onClose}>Cancelar</Button>
       </div>
